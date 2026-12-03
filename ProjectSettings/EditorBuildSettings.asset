@@ -6,7 +6,13 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Scenes/SampleScene.unity
-    guid: 99c9720ab356a0642a771bea13969a05
+    path: Assets/Scenes/TheDilutionDigitalTwin.unity
+    guid: e06f1119a02fbd84ba7d27f44b2c2b09
+  - enabled: 1
+    path: Assets/Scenes/TheDilutionDigitalTwin_VR.unity
+    guid: 5d8ea3a3f6ab4e941a242ded500d1d57
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
+    com.unity.xr.arfoundation.simulation_settings: {fileID: 11400000, guid: e9eb91d25b5922e4bbc25f2b662b94ba, type: 2}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 4932ee2f0e1be2c43b3250560f90cd57, type: 2}
+    com.unity.xr.openxr.settings4: {fileID: 11400000, guid: cf8e8997e612f6a4cb571ad70579ccc5, type: 2}

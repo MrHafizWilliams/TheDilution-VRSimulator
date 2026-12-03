@@ -112,3 +112,11 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Standalone WebXR VR Simulator local TLS certs & Python cache
+WebXR_VR_Simulator/certs/
+**/__pycache__/
+*.pyc
+*.pem
+*.key
+
