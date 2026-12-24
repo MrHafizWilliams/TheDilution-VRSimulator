@@ -7,36 +7,34 @@ using UnityEngine.InputSystem;
 namespace TheDilution
 {
     /// <summary>
-    /// Smooth cleanroom Digital Twin orbit/pan/zoom camera with preset views
-    /// ("iso", "top", "front", "side", "robot", "tray"), Dark/Light theme backdrop,
-    /// and 3D click interaction for Emergency Stop & Tray Slots.
-    /// Uses Unity 6 New Input System (with legacy fallback).
+    /// Smooth cleanroom Digital Twin orbit/pan/zoom camera with presets for all 4 stations:
+    /// ("iso", "top", "empty_tray", "microdosing", "prepared", "hatch", "robot", "front", "side", "reset").
     /// </summary>
     [RequireComponent(typeof(Camera))]
     public class OrbitCameraController : MonoBehaviour
     {
         [Header("Target & Bounds")]
-        public Vector3 targetOffset = new Vector3(0f, 0.96f, 0.14f);
-        public float distance = 3.65f;
-        public float minDistance = 1.20f;
-        public float maxDistance = 6.00f;
-        public float yawDeg = -28f;
-        public float pitchDeg = 19f;
+        public Vector3 targetOffset = new Vector3(0f, 0.72f, 0.0f);
+        public float distance = 4.65f;
+        public float minDistance = 1.45f;
+        public float maxDistance = 8.60f;
+        public float yawDeg = -34f;
+        public float pitchDeg = 27f;
         public float minPitchDeg = -2f;
-        public float maxPitchDeg = 78f;
+        public float maxPitchDeg = 82f;
 
         [Header("Sensitivity & Damping")]
         public float orbitSensitivity = 0.28f;
         public float panSensitivity = 0.0014f;
-        public float zoomSensitivity = 0.28f;
+        public float zoomSensitivity = 0.32f;
         public float smoothSpeed = 10f;
 
         [Header("Theme Backdrop")]
-        public Color darkBackgroundColor = new Color(0.07f, 0.12f, 0.18f, 1f);
-        public Color lightBackgroundColor = new Color(0.86f, 0.92f, 0.95f, 1f);
+        public Color darkBackgroundColor = new Color(0.08f, 0.13f, 0.19f, 1f);
+        public Color lightBackgroundColor = new Color(0.88f, 0.93f, 0.96f, 1f);
         public Renderer studioFloorRenderer;
-        public Color darkFloorColor = new Color(0.56f, 0.64f, 0.72f, 1f);
-        public Color lightFloorColor = new Color(0.78f, 0.85f, 0.89f, 1f);
+        public Color darkFloorColor = new Color(0.86f, 0.90f, 0.93f, 1f);
+        public Color lightFloorColor = new Color(0.98f, 0.99f, 1.0f, 1f);
 
         public event Action<string> OnInteractiveObjectClicked;
 
@@ -48,7 +46,7 @@ namespace TheDilution
         private float _distGoal;
 
         private bool _isDragging;
-        private Vector2 _dragStartPos;
+        private bool _isPanning;
         private float _dragAccumulatedPx;
 
         private void Awake()
@@ -80,44 +78,64 @@ namespace TheDilution
             if (string.IsNullOrWhiteSpace(presetName))
                 presetName = "iso";
 
+            // Grand 2.24m x 2.04m x 1.18m hospital workstation with MachineDisplayScale = 1.15f
             switch (presetName.Trim().ToLowerInvariant())
             {
                 case "iso":
                 case "reset":
-                    _targetGoal = new Vector3(0f, 0.96f, 0.14f);
-                    _yawGoal = -28f;
-                    _pitchGoal = 19f;
-                    _distGoal = 3.65f;
+                    _targetGoal = new Vector3(0f, 0.72f, 0.0f);
+                    _yawGoal = -34f;
+                    _pitchGoal = 27f;
+                    _distGoal = 4.65f;
                     break;
                 case "top":
-                    _targetGoal = new Vector3(0f, 0.72f, 0.16f);
+                    _targetGoal = new Vector3(0f, 0.50f, 0.0f);
                     _yawGoal = 0f;
-                    _pitchGoal = 76f;
-                    _distGoal = 3.35f;
+                    _pitchGoal = 80f;
+                    _distGoal = 4.45f;
+                    break;
+                case "empty_tray":
+                    _targetGoal = new Vector3(-0.74f, 0.44f, 0.68f);
+                    _yawGoal = -36f;
+                    _pitchGoal = 28f;
+                    _distGoal = 2.40f;
+                    break;
+                case "microdosing":
+                    _targetGoal = new Vector3(-0.62f, 0.44f, -0.42f);
+                    _yawGoal = -28f;
+                    _pitchGoal = 25f;
+                    _distGoal = 2.35f;
+                    break;
+                case "prepared":
+                case "tray":
+                    _targetGoal = new Vector3(0.46f, 0.48f, 0.44f);
+                    _yawGoal = -46f;
+                    _pitchGoal = 22f;
+                    _distGoal = 2.25f;
+                    break;
+                case "hatch":
+                    _targetGoal = new Vector3(0.56f, 0.36f, -0.50f);
+                    _yawGoal = 26f;
+                    _pitchGoal = 23f;
+                    _distGoal = 2.20f;
                     break;
                 case "front":
-                    _targetGoal = new Vector3(0f, 0.94f, 0.14f);
+                    _targetGoal = new Vector3(0f, 0.70f, 0.0f);
                     _yawGoal = 0f;
-                    _pitchGoal = 10f;
-                    _distGoal = 3.55f;
+                    _pitchGoal = 16f;
+                    _distGoal = 4.60f;
                     break;
                 case "side":
-                    _targetGoal = new Vector3(0f, 0.94f, 0.14f);
-                    _yawGoal = 52f;
-                    _pitchGoal = 16f;
-                    _distGoal = 3.60f;
+                    _targetGoal = new Vector3(0f, 0.70f, 0.0f);
+                    _yawGoal = 54f;
+                    _pitchGoal = 22f;
+                    _distGoal = 4.65f;
                     break;
                 case "robot":
-                    _targetGoal = new Vector3(-0.18f, 0.80f, 0.32f);
+                    _targetGoal = new Vector3(0f, 0.76f, 0.0f);
                     _yawGoal = -22f;
-                    _pitchGoal = 16f;
-                    _distGoal = 1.95f;
-                    break;
-                case "tray":
-                    _targetGoal = new Vector3(-0.32f, 0.58f, -0.49f);
-                    _yawGoal = 14f;
-                    _pitchGoal = 36f;
-                    _distGoal = 1.65f;
+                    _pitchGoal = 20f;
+                    _distGoal = 2.45f;
                     break;
             }
         }
@@ -142,6 +160,11 @@ namespace TheDilution
             }
         }
 
+        private static bool IsInsideViewport(Vector2 pos)
+        {
+            return pos.x >= 0f && pos.x <= Screen.width && pos.y >= 0f && pos.y <= Screen.height;
+        }
+
         private void ApplyCameraTransformImmediate()
         {
             Quaternion rot = Quaternion.Euler(pitchDeg, yawDeg, 0f);
@@ -159,50 +182,43 @@ namespace TheDilution
                 Vector2 pos = mouse.position.ReadValue();
                 Vector2 delta = mouse.delta.ReadValue();
                 float scrollY = mouse.scroll.ReadValue().y;
+                bool inside = IsInsideViewport(pos);
 
-                if (mouse.leftButton.wasPressedThisFrame)
+                if (mouse.leftButton.wasPressedThisFrame && inside)
                 {
                     _isDragging = true;
-                    _dragStartPos = pos;
                     _dragAccumulatedPx = 0f;
                 }
-
                 if (mouse.leftButton.isPressed && _isDragging)
                 {
                     _dragAccumulatedPx += delta.magnitude;
                     _yawGoal += delta.x * orbitSensitivity;
                     _pitchGoal = Mathf.Clamp(_pitchGoal - delta.y * orbitSensitivity, minPitchDeg, maxPitchDeg);
                 }
-
                 if (mouse.leftButton.wasReleasedThisFrame && _isDragging)
                 {
                     _isDragging = false;
-                    if (_dragAccumulatedPx < 8f)
-                    {
-                        TryRaycastClick(pos);
-                    }
+                    if (_dragAccumulatedPx < 8f && inside) TryRaycastClick(pos);
                 }
 
-                if (mouse.rightButton.isPressed || mouse.middleButton.isPressed)
+                if ((mouse.rightButton.wasPressedThisFrame || mouse.middleButton.wasPressedThisFrame) && inside)
+                    _isPanning = true;
+                if (!(mouse.rightButton.isPressed || mouse.middleButton.isPressed))
+                    _isPanning = false;
+                if (_isPanning)
                 {
-                    Vector3 right = transform.right;
-                    Vector3 up = transform.up;
-                    _targetGoal -= (right * delta.x + up * delta.y) * panSensitivity * _distGoal;
+                    _targetGoal -= (transform.right * delta.x + transform.up * delta.y) * panSensitivity * _distGoal;
                 }
 
-                if (Mathf.Abs(scrollY) > 0.01f)
+                if (inside && Mathf.Abs(scrollY) > 0.01f)
                 {
-                    float scrollSign = Mathf.Sign(scrollY);
-                    _distGoal = Mathf.Clamp(_distGoal - scrollSign * zoomSensitivity, minDistance, maxDistance);
+                    _distGoal = Mathf.Clamp(_distGoal - Mathf.Sign(scrollY) * zoomSensitivity, minDistance, maxDistance);
                 }
             }
 #else
-            if (Input.GetMouseButtonDown(0))
-            {
-                _isDragging = true;
-                _dragStartPos = Input.mousePosition;
-                _dragAccumulatedPx = 0f;
-            }
+            Vector2 pos = Input.mousePosition;
+            bool inside = IsInsideViewport(pos);
+            if (Input.GetMouseButtonDown(0) && inside) { _isDragging = true; _dragAccumulatedPx = 0f; }
             if (Input.GetMouseButton(0) && _isDragging)
             {
                 float dx = Input.GetAxis("Mouse X") * 15f;
@@ -214,15 +230,13 @@ namespace TheDilution
             if (Input.GetMouseButtonUp(0) && _isDragging)
             {
                 _isDragging = false;
-                if (_dragAccumulatedPx < 8f)
-                {
-                    TryRaycastClick(Input.mousePosition);
-                }
+                if (_dragAccumulatedPx < 8f && inside) TryRaycastClick(pos);
             }
-            float scroll = Input.mouseScrollDelta.y;
-            if (Mathf.Abs(scroll) > 0.01f)
+            if (inside)
             {
-                _distGoal = Mathf.Clamp(_distGoal - Mathf.Sign(scroll) * zoomSensitivity, minDistance, maxDistance);
+                float scroll = Input.mouseScrollDelta.y;
+                if (Mathf.Abs(scroll) > 0.01f)
+                    _distGoal = Mathf.Clamp(_distGoal - Mathf.Sign(scroll) * zoomSensitivity, minDistance, maxDistance);
             }
 #endif
         }
@@ -231,7 +245,7 @@ namespace TheDilution
         {
             if (_cam == null) return;
             Ray ray = _cam.ScreenPointToRay(screenPos);
-            if (Physics.Raycast(ray, out RaycastHit hit, 10f))
+            if (Physics.Raycast(ray, out RaycastHit hit, 14f))
             {
                 var interactable = hit.collider.GetComponentInParent<DigitalTwinInteractable>();
                 if (interactable != null && !string.IsNullOrEmpty(interactable.actionId))

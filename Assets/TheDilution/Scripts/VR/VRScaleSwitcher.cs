@@ -16,20 +16,20 @@ namespace TheDilution.VR
         public Light chamberInteriorLight;
         public Light towerHaloLight;
 
-        [Header("1:1 Real Lab Scale")]
+        [Header("1:1 Grand Hospital Isolator Scale")]
         public float labScale = 1.0f;
-        public Vector3 labMachinePosition = new Vector3(0f, 0.88f, 0f);
+        public Vector3 labMachinePosition = new Vector3(0f, 0.66f, 0f);
 
-        [Header("2.4x Walkthrough Inspection Scale")]
-        public float walkthroughScale = 2.40f;
+        [Header("1.55x Walk-In Inspection Scale")]
+        public float walkthroughScale = 1.55f;
         public Vector3 walkthroughMachinePosition = new Vector3(0f, 0.0f, 0.35f);
 
         [Header("Transition")]
         public float transitionSpeed = 6.5f;
 
         [SerializeField] private bool isWalkthroughMode;
-        private float _baseChamberRange = 1.45f;
-        private float _baseTowerRange = 0.65f;
+        private float _baseChamberRange = 3.80f;
+        private float _baseTowerRange = 1.65f;
 
         public bool IsWalkthroughMode => isWalkthroughMode;
         public float CurrentTargetScale => isWalkthroughMode ? walkthroughScale : labScale;
@@ -93,7 +93,7 @@ namespace TheDilution.VR
             if (chamberInteriorLight != null && machineRoot != null)
             {
                 chamberInteriorLight.range = _baseChamberRange * scale;
-                chamberInteriorLight.transform.position = machineRoot.TransformPoint(new Vector3(0f, 0.50f, 0.12f));
+                chamberInteriorLight.transform.position = machineRoot.TransformPoint(new Vector3(0f, 1.08f, 0.0f));
             }
             if (towerHaloLight != null)
             {

@@ -1,16 +1,21 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace TheDilution
 {
     /// <summary>
-    /// Autonomous 6-stage compounding dilution sequencer for The Dilution machine in Unity 6.6:
-    /// 1. Pick empty clear medicine vial from left blue pickup shelf
-    /// 2. Pour Reagent A (Nozzle 1 / LC1) -> 30%
-    /// 3. Pour Diluent B (Nozzle 2 / LC2) -> 60%
-    /// 4. Pour Buffer C  (Nozzle 3 / LC3) -> 85%
-    /// 5. Lift to center chamber and rock J6 wrist back-and-forth to mix/homogenize
-    /// 6. Deliver finished vial onto front pickup table, light up 6-Slot Tray LED & Green Tower Light, and repeat
+    /// Standalone 4-Station Sterile Dilution Compounding State Machine for Unity 6.6 Digital Twin & OpenXR VR.
+    /// Automatically yields to external Dashboard telemetry when driven via DigitalTwinWebBridge.
+    ///
+    /// Workflow:
+    ///   1. Pick empty small dosing bottle from Station 01 (Empty Tray Area) & clamp onto Station 02 nest
+    ///   2. Rotate 8-canister Rotary Carousel to dispense up to 4 medicines + diluent while Load Cell Scale verifies weight
+    ///   3. Blend evenly with Integrated Orbital Mixer -> apply barcode with Inline Barcode Labeler
+    ///   4. Branch:
+    ///      - If Staff Ready for Pickup == true  -> transfer directly into Station 04 Transparent Pickup Hatch
+    ///      - If Staff Ready for Pickup == false -> store in first open numbered slot (1..4) in Station 03 Prepared Bottle Area
+    ///   5. On-Demand Pickup: retrieve matching bottle from Prepared Slot (1..4) -> place in Station 04 Pickup Hatch
     /// </summary>
     public class AutonomousDilutionController : MonoBehaviour
     {
@@ -19,188 +24,452 @@ namespace TheDilution
         public TheDilutionMachineController machine;
         public TowerLightController towerLight;
 
-        [Header("Animated Vials & Liquid Pour Streams")]
-        public GameObject shelfVial;
-        public GameObject deliveredVial;
-        public Transform carriedLiquidColumn;
-        public Renderer carriedLiquidRenderer;
-        public GameObject[] pourStreams = new GameObject[3];
-
-        [Header("Playback")]
-        public bool autoRunOnStart = true;
+        [Header("Playback & Workflow Settings")]
+        public bool autoRunOnStart = false;
+        public bool externalDashboardOverride = false;
+        public bool staffReadyForPickup = false;
         public float speedMultiplier = 1.0f;
 
-        private struct Step
+        public enum RunState
+        {
+            Standby,
+            Running,
+            Paused,
+            Completed
+        }
+
+        public RunState CurrentState { get; private set; } = RunState.Standby;
+        public int BatchCount { get; private set; } = 1;
+        public string CurrentStageTitle { get; private set; } = "WORKSTATION READY";
+        public string CurrentStageDetail { get; private set; } = "4-Station Compounding System in Standby";
+        public float CurrentFillPct { get; private set; } = 0f;
+        public bool IsRunning => CurrentState == RunState.Running;
+
+        // Exact URDF-Solved 4-Station Waypoints (0.2mm precision, single smooth elbow-up branch)
+        private static readonly float[] P_HOME                 = {    0.00f,   0.00f,   0.00f,   0.00f,   0.00f, -129.00f };
+        private static readonly float[] P_EMPTY_TRAY_APPROACH  = { -155.56f,  -0.01f, 146.00f,  25.26f, -24.61f,  -88.60f };
+        private static readonly float[] P_EMPTY_TRAY_GRIP      = { -142.72f,  56.67f, 112.88f,  -8.85f, -30.62f,  -75.26f };
+        private static readonly float[] P_EMPTY_TRAY_LIFT      = { -145.91f,   4.77f, 131.89f,  13.18f, -33.36f,  -63.42f };
+        private static readonly float[] P_TRANSIT_LEFT         = { -109.09f,  -0.01f, 127.52f,  54.90f, -21.78f, -100.42f };
+        private static readonly float[] P_NEST_APPROACH        = {  -63.85f,  10.80f, 128.64f,  10.86f, -33.24f,  -63.93f };
+        private static readonly float[] P_NEST_PLACE           = {  -63.26f,  61.31f, 115.48f, -13.61f, -29.94f,  -77.94f };
+        private static readonly float[] P_NEST_RETREAT         = {  -76.90f,   6.59f, 146.00f,  58.57f,  -7.46f, -133.64f };
+        private static readonly float[] P_TRANSIT_CENTER       = {  -23.02f,   0.00f, 134.74f,  72.05f,  -7.92f, -130.11f };
+        private static readonly float[] P_TRANSIT_RIGHT        = {   70.13f,  -0.01f, 136.18f,  39.92f, -23.21f,  -93.78f };
+        private static readonly float[] P_HATCH_APPROACH       = {   25.20f,  24.09f, 146.00f,  10.00f, -24.04f,  -97.08f };
+        private static readonly float[] P_HATCH_PLACE          = {   38.28f,  76.76f, 101.41f, -17.02f, -30.47f,  -75.75f };
+        private static readonly float[] P_HATCH_RETREAT        = {   21.29f,  20.89f, 146.00f,  39.84f, -11.13f, -128.01f };
+
+        private static readonly float[][] P_PREP_APPROACH =
+        {
+            new[] { 119.89f, -0.01f, 142.50f,  37.32f, -21.43f, -98.33f },
+            new[] { 103.61f, -0.01f, 142.19f,  32.75f, -22.95f, -92.89f },
+            new[] { 119.26f, 74.41f, 138.02f, -33.87f, -25.42f, -94.74f },
+            new[] { 103.45f, 72.45f, 136.05f, -32.10f, -26.13f, -92.34f },
+        };
+        private static readonly float[][] P_PREP_PLACE =
+        {
+            new[] { 132.20f, 17.19f, 123.74f,   9.97f, -33.13f, -64.62f },
+            new[] { 115.91f, 20.85f, 119.06f,   9.34f, -33.52f, -62.86f },
+            new[] { 132.68f, 71.19f, 105.70f, -14.75f, -30.22f, -76.84f },
+            new[] { 116.31f, 72.01f, 101.28f, -13.64f, -30.88f, -74.14f },
+        };
+
+        private class Step
         {
             public float dur;
             public float[] pose;
             public float grip;
-            public bool hold;
-            public int pourIdx;
-            public float fillFrom;
-            public float fillTo;
-            public Color color;
-            public bool mix;
-            public bool newBatch;
-            public bool delivered;
-            public bool deliveredVisible;
+            public string route;
+            public string title;
+            public string detail;
+            public Action onEnter;
+            public Action<float> onTick;
+            public Action onExit;
+            public bool entered;
         }
 
-        private static readonly float[] P_HOME            = {   0.0f,    0.0f,   0.0f,   0.0f,   0.0f, -129.0f };
-        private static readonly float[] P_PICKUP_APPROACH = {  43.9f,  -94.8f,  97.1f, 140.0f, -23.4f,  -37.7f };
-        private static readonly float[] P_PICKUP_GRIP     = {  11.2f, -111.1f,  68.2f, 140.0f, -10.1f,    7.6f };
-        private static readonly float[] P_PICKUP_LIFT     = {  20.8f,  -81.5f,  57.5f, 116.8f, -11.0f,   -1.2f };
-        private static readonly float[] P_TRANSIT_MID     = {  75.4f,  -66.4f, 109.6f,  52.7f,  62.5f,    9.5f };
-        private static readonly float[] P_NOZZLE_1_LIFT   = { 101.4f,  -90.3f,  66.8f,  95.2f,  47.7f,  -14.2f };
-        private static readonly float[] P_NOZZLE_1_FILL   = {  95.8f, -112.1f,  71.7f, 115.4f,  54.0f,   -4.2f };
-        private static readonly float[] P_NOZZLE_2_LIFT   = { 113.5f,  -91.1f,  68.9f, 111.9f,  76.6f,   -0.7f };
-        private static readonly float[] P_NOZZLE_2_FILL   = { 100.2f, -111.0f,  67.8f, 130.0f,  97.4f,    8.1f };
-        private static readonly float[] P_NOZZLE_3_LIFT   = { 135.6f,  -81.7f,  37.2f, 132.3f,  79.3f,   -4.5f };
-        private static readonly float[] P_NOZZLE_3_FILL   = { 125.6f,  -99.5f,  34.2f, 140.0f,  99.5f,  -14.2f };
-        private static readonly float[] P_MIX_HOLD        = {  52.4f,  -67.4f,  94.0f,  76.9f,  76.9f,   17.7f };
-        private static readonly float[] P_DELIVER_LIFT    = {  21.0f,  -86.9f,  55.0f, 107.9f,  49.8f,  -11.5f };
-        private static readonly float[] P_DELIVER_PLACE   = {  19.0f, -108.5f,  59.6f, 128.3f,  49.0f,   -1.4f };
-
-        private static readonly Color ColA = new Color(0.22f, 0.74f, 0.97f, 0.85f);
-        private static readonly Color ColB = new Color(0.13f, 0.83f, 0.93f, 0.85f);
-        private static readonly Color ColC = new Color(0.06f, 0.73f, 0.51f, 0.85f);
-        private static readonly Color ColMix = new Color(0.02f, 0.71f, 0.83f, 0.88f);
-
-        private Step[] _timeline;
+        private readonly List<Step> _steps = new List<Step>();
         private int _stepIdx;
         private float _stepTime;
-        private int _nextTraySlot = 1;
-        private bool _deliveredThisBatch;
-        private readonly float[] _workAngles = new float[6];
-        private MaterialPropertyBlock _mpb;
+        private int _emptyCount = 24;
+        private float _carouselDeg;
+        private bool _nestClamped;
+        private bool _dispensing;
+        private Color _streamColor = new Color(0.22f, 0.74f, 0.97f, 0.85f);
+        private bool _orbitalMixing;
+        private bool _labeling;
+        private float _labelExt;
+        private float _scaleWeight;
+        private float _scaleTarget = 15f;
+        private bool _scaleVerified;
+        private string _bottleLoc = "NONE";
+        private float _bottleFill;
+        private Color _bottleColor = new Color(0.22f, 0.74f, 0.97f, 0.85f);
+        private bool _bottleLabeled;
+        private string _activeBarcode = "DIL-001";
+        private float _hatchDoorCloseTimer;
 
-        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
-        private static readonly int ColorId = Shader.PropertyToID("_Color");
-
-        private void Awake()
+        private void Start()
         {
-            _mpb = new MaterialPropertyBlock();
-            _timeline = new[]
+            if (autoRunOnStart && !externalDashboardOverride)
             {
-                new Step { dur = 1.5f, pose = P_HOME,            grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA,   newBatch = true },
-                new Step { dur = 1.8f, pose = P_PICKUP_APPROACH, grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 1.3f, pose = P_PICKUP_GRIP,     grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 0.9f, pose = P_PICKUP_GRIP,     grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 1.3f, pose = P_PICKUP_LIFT,     grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 1.4f, pose = P_TRANSIT_MID,     grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 1.3f, pose = P_NOZZLE_1_LIFT,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 1.1f, pose = P_NOZZLE_1_FILL,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.00f, fillTo = 0.00f, color = ColA },
-                new Step { dur = 2.6f, pose = P_NOZZLE_1_FILL,   grip =  48f, hold = true,  pourIdx =  0, fillFrom = 0.00f, fillTo = 0.30f, color = ColA },
-                new Step { dur = 1.1f, pose = P_NOZZLE_1_LIFT,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.30f, fillTo = 0.30f, color = ColA },
-                new Step { dur = 1.2f, pose = P_NOZZLE_2_LIFT,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.30f, fillTo = 0.30f, color = ColA },
-                new Step { dur = 1.0f, pose = P_NOZZLE_2_FILL,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.30f, fillTo = 0.30f, color = ColA },
-                new Step { dur = 2.6f, pose = P_NOZZLE_2_FILL,   grip =  48f, hold = true,  pourIdx =  1, fillFrom = 0.30f, fillTo = 0.60f, color = ColB },
-                new Step { dur = 1.1f, pose = P_NOZZLE_2_LIFT,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.60f, fillTo = 0.60f, color = ColB },
-                new Step { dur = 1.2f, pose = P_NOZZLE_3_LIFT,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.60f, fillTo = 0.60f, color = ColB },
-                new Step { dur = 1.0f, pose = P_NOZZLE_3_FILL,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.60f, fillTo = 0.60f, color = ColB },
-                new Step { dur = 2.6f, pose = P_NOZZLE_3_FILL,   grip =  48f, hold = true,  pourIdx =  2, fillFrom = 0.60f, fillTo = 0.85f, color = ColC },
-                new Step { dur = 1.4f, pose = P_MIX_HOLD,        grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColC },
-                new Step { dur = 4.4f, pose = P_MIX_HOLD,        grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix, mix = true },
-                new Step { dur = 1.5f, pose = P_DELIVER_LIFT,    grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix },
-                new Step { dur = 1.3f, pose = P_DELIVER_PLACE,   grip =  48f, hold = true,  pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix },
-                new Step { dur = 1.0f, pose = P_DELIVER_PLACE,   grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix, delivered = true },
-                new Step { dur = 1.4f, pose = P_DELIVER_LIFT,    grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix, deliveredVisible = true },
-                new Step { dur = 2.2f, pose = P_HOME,            grip = 100f, hold = false, pourIdx = -1, fillFrom = 0.85f, fillTo = 0.85f, color = ColMix, deliveredVisible = true },
-            };
+                RemoteStartOrResume();
+            }
+            else if (!externalDashboardOverride)
+            {
+                ApplyStandbyPose();
+            }
         }
 
-        private void Update()
+        public void ToggleStaffReady()
         {
-            HideAllStreams();
+            staffReadyForPickup = !staffReadyForPickup;
+            CurrentStageDetail = staffReadyForPickup
+                ? "Staff Ready ON -> Direct to Pickup Hatch"
+                : "Staff Ready OFF -> Store in Prepared Area (1-4)";
+            machine?.UpdateHepaBanner(CurrentStageTitle, CurrentStageDetail);
+        }
 
-            if (!autoRunOnStart || robotArm == null)
-                return;
+        public void RemoteStartOrResume()
+        {
+            externalDashboardOverride = false;
+            if (machine != null && machine.IsEmergencyStopActive) machine.SetEmergencyStop(false);
 
-            if (machine != null && (machine.IsEmergencyStopActive || machine.IsRoofInterlockOpen))
-                return;
-
-            Step st = _timeline[_stepIdx];
-            _stepTime += Time.deltaTime * Mathf.Max(0.1f, speedMultiplier);
-            float p = Mathf.Clamp01(_stepTime / st.dur);
-
-            if (st.newBatch && _deliveredThisBatch)
+            if (CurrentState == RunState.Paused)
             {
-                _deliveredThisBatch = false;
-                if (deliveredVial != null) deliveredVial.SetActive(false);
+                CurrentState = RunState.Running;
+                return;
+            }
+            if (CurrentState == RunState.Running) return;
+
+            if (CurrentState == RunState.Completed) BatchCount++;
+            BuildCompoundingTimeline(BatchCount);
+            _stepIdx = 0;
+            _stepTime = 0f;
+            CurrentState = RunState.Running;
+        }
+
+        public void RequestOnDemandPickup(int slotId)
+        {
+            externalDashboardOverride = false;
+            if (machine == null || slotId < 1 || slotId > 4 || CurrentState == RunState.Running) return;
+            var slot = machine.traySlots[slotId - 1];
+            if (slot == null || !slot.occupied) return;
+            if (machine.IsHatchOccupied) CollectFromHatch();
+
+            string code = string.IsNullOrEmpty(slot.barcode) ? $"DIL-S{slotId}" : slot.barcode;
+            Color col = slot.liquidColor;
+            float wt = slot.weightGrams > 0.1f ? slot.weightGrams : 15f;
+
+            _steps.Clear();
+            _steps.Add(new Step { dur = 0.90f, pose = P_PREP_APPROACH[slotId - 1], grip = 100f, route = "ON_DEMAND_PICKUP", title = $"ON-DEMAND • SLOT {slotId}", detail = $"Approaching {code} in Prepared Area" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_PREP_PLACE[slotId - 1],    grip = 100f, route = "ON_DEMAND_PICKUP", title = $"ON-DEMAND • SLOT {slotId}", detail = $"Engaging {code}" });
+            _steps.Add(new Step { dur = 0.55f, pose = P_PREP_PLACE[slotId - 1],    grip =  48f, route = "ON_DEMAND_PICKUP", title = $"ON-DEMAND • GRIPPED", detail = $"Retrieved {code} from Slot {slotId}", onEnter = () => {
+                machine.UpdatePreparedSlot(slotId, false, "", "", 0f, col);
+                _bottleLoc = "GRIPPER"; _bottleFill = 0.85f; _bottleColor = col; _bottleLabeled = true; _activeBarcode = code;
+                machine.SetBottleState(_bottleLoc, _bottleFill, _bottleColor, true);
+            }});
+            _steps.Add(new Step { dur = 0.80f, pose = P_PREP_APPROACH[slotId - 1], grip =  48f, route = "ON_DEMAND_PICKUP", title = "03 -> 04 ON-DEMAND PICKUP", detail = "Carrying labeled bottle to Hatch" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_TRANSIT_RIGHT,             grip =  48f, route = "ON_DEMAND_PICKUP", title = "03 -> 04 ON-DEMAND TRANSFER", detail = "Sweeping toward Compartment Area" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_HATCH_APPROACH,            grip =  48f, route = "ON_DEMAND_PICKUP", title = "04 PICKUP HATCH • ALIGN", detail = "Entering Transparent Pickup Hatch" });
+            _steps.Add(new Step { dur = 0.90f, pose = P_HATCH_PLACE,               grip =  48f, route = "ON_DEMAND_PICKUP", title = "04 PICKUP HATCH • PLACE", detail = $"Placing {code} inside Pickup Hatch" });
+            _steps.Add(new Step { dur = 0.55f, pose = P_HATCH_PLACE,               grip = 100f, route = "ON_DEMAND_PICKUP", title = "04 HATCH READY FOR STAFF", detail = $"{code} ({wt:F1}g) ready in Pickup Hatch", onEnter = () => {
+                _bottleLoc = "HATCH";
+                machine.SetBottleState("HATCH", 0.85f, col, true);
+                machine.SetHatchState(true, false, col);
+            }});
+            _steps.Add(new Step { dur = 0.80f, pose = P_HATCH_RETREAT,             grip = 100f, route = "ON_DEMAND_PICKUP", title = "04 HATCH • RETRACTING", detail = "Returning central arm to Standby" });
+            _steps.Add(new Step { dur = 0.95f, pose = P_HOME,                      grip = 100f, route = "ON_DEMAND_PICKUP", title = "ON-DEMAND COMPLETE", detail = $"{code} waiting in Transparent Hatch" });
+
+            _stepIdx = 0;
+            _stepTime = 0f;
+            CurrentState = RunState.Running;
+        }
+
+        public void CollectFromHatch()
+        {
+            if (machine == null || !machine.IsHatchOccupied) return;
+            machine.SetHatchState(false, true, _bottleColor);
+            if (_bottleLoc == "HATCH")
+            {
+                _bottleLoc = "NONE";
+                machine.SetBottleState("NONE", 0f, _bottleColor, false);
+            }
+            _hatchDoorCloseTimer = 2.4f;
+            CurrentStageTitle = "STAFF PICKUP COMPLETE";
+            CurrentStageDetail = "Nurse/Doctor collected bottle from Pickup Hatch";
+            machine.UpdateHepaBanner(CurrentStageTitle, CurrentStageDetail);
+        }
+
+        public void RemotePause()
+        {
+            if (CurrentState == RunState.Running)
+            {
+                CurrentState = RunState.Paused;
+                CurrentStageTitle = "PAUSED BY OPERATOR";
+                CurrentStageDetail = "Press Remote START to resume";
+                _dispensing = false;
+                _orbitalMixing = false;
+                PushMicrodosingVisuals();
+            }
+        }
+
+        public void RemoteResetToStandby()
+        {
+            externalDashboardOverride = false;
+            if (machine != null) machine.SetEmergencyStop(false);
+            _steps.Clear();
+            _stepIdx = 0;
+            _stepTime = 0f;
+            ApplyStandbyPose();
+        }
+
+        private void ApplyStandbyPose()
+        {
+            CurrentState = RunState.Standby;
+            CurrentFillPct = 0f;
+            CurrentStageTitle = "WORKSTATION READY";
+            CurrentStageDetail = "Press START to run 4-station compounding";
+            _dispensing = false;
+            _orbitalMixing = false;
+            _labeling = false;
+            _labelExt = 0f;
+            _nestClamped = false;
+            _bottleLoc = "NONE";
+            if (robotArm != null)
+            {
+                robotArm.SetTargetAngles(P_HOME);
+                robotArm.SetGripperValue(100f);
+                robotArm.SetHoldingVial(false);
+            }
+            if (machine != null)
+            {
+                machine.SetActiveRoute("NONE");
+                machine.SetBottleState("NONE", 0f, _bottleColor, false);
+                PushMicrodosingVisuals();
+                machine.UpdateHepaBanner(CurrentStageTitle, CurrentStageDetail);
+            }
+            if (towerLight != null) towerLight.UpdateAutomaticState(false, false, false, "IDLE", true);
+        }
+
+        private void BuildCompoundingTimeline(int batchNum)
+        {
+            _steps.Clear();
+            string code = $"DIL-U6-{batchNum:000}";
+            _activeBarcode = code;
+            const float totalG = 15.0f;
+
+            var reagents = new (float angle, string id, string name, float dose, Color col)[]
+            {
+                (  0f, "M1", "Amoxicillin",    2.5f, new Color(0.22f, 0.74f, 0.97f, 0.85f)),
+                ( 45f, "M2", "Vancomycin",     1.5f, new Color(0.23f, 0.51f, 0.96f, 0.85f)),
+                ( 90f, "M3", "Cefazolin",      1.0f, new Color(0.66f, 0.33f, 0.97f, 0.85f)),
+                (180f, "D1", "Sterile Saline", 10.0f, new Color(0.08f, 0.72f, 0.65f, 0.85f)),
+            };
+
+            _steps.Add(new Step { dur = 0.95f, pose = P_EMPTY_TRAY_APPROACH, grip = 100f, route = "EMPTY_TO_DISPENSE", title = "01 EMPTY TRAY • APPROACH", detail = $"Targeting empty bottle ({code})" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_EMPTY_TRAY_GRIP,     grip = 100f, route = "EMPTY_TO_DISPENSE", title = "01 EMPTY TRAY • ENGAGE",   detail = "Aligning adaptive gripper" });
+            _steps.Add(new Step { dur = 0.55f, pose = P_EMPTY_TRAY_GRIP,     grip =  48f, route = "EMPTY_TO_DISPENSE", title = "01 EMPTY TRAY • GRIPPED",  detail = "Picked empty small dosing bottle", onEnter = () => {
+                _emptyCount = Mathf.Max(1, _emptyCount - 1);
+                _bottleLoc = "GRIPPER"; _bottleFill = 0f; _bottleLabeled = false; _scaleWeight = 0f; _scaleTarget = totalG; _scaleVerified = false;
+                machine?.SetEmptyBottleCount(_emptyCount);
+                machine?.SetBottleState("GRIPPER", 0f, reagents[0].col, false);
+                machine?.UpdateScaleLcd(0f, totalG, "TARE 0.00g");
+            }});
+            _steps.Add(new Step { dur = 0.80f, pose = P_EMPTY_TRAY_LIFT,     grip =  48f, route = "EMPTY_TO_DISPENSE", title = "01 -> 02 TRANSIT", detail = "Lifting empty bottle to Microdoser" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_TRANSIT_LEFT,        grip =  48f, route = "EMPTY_TO_DISPENSE", title = "01 -> 02 TRANSIT", detail = "Moving to Microdosing & Mixing Station" });
+            _steps.Add(new Step { dur = 0.80f, pose = P_NEST_APPROACH,       grip =  48f, route = "EMPTY_TO_DISPENSE", title = "02 MICRODOSER • ALIGN", detail = "Aligning over Clamping Nest & Scale" });
+            _steps.Add(new Step { dur = 0.85f, pose = P_NEST_PLACE,          grip =  48f, route = "EMPTY_TO_DISPENSE", title = "02 MICRODOSER • SEAT",  detail = "Seating bottle beneath Rotary Carousel" });
+            _steps.Add(new Step { dur = 0.50f, pose = P_NEST_PLACE,          grip = 100f, route = "EMPTY_TO_DISPENSE", title = "02 CLAMP NEST LOCKED",  detail = "Bottle clamped • Load Cell tared", onEnter = () => {
+                _nestClamped = true; _bottleLoc = "NEST";
+                machine?.SetBottleState("NEST", 0f, reagents[0].col, false);
+                machine?.UpdateScaleLcd(0f, totalG, "CLAMPED");
+            }});
+            _steps.Add(new Step { dur = 0.80f, pose = P_NEST_RETREAT,        grip = 100f, route = "EMPTY_TO_DISPENSE", title = "02 ARM CLEAR", detail = "Retracting arm for rotary dispensing" });
+
+            float cumW = 0f;
+            foreach (var r in reagents)
+            {
+                float sw = cumW, ew = cumW + r.dose;
+                var rr = r;
+                _steps.Add(new Step { dur = 0.80f, pose = P_NEST_RETREAT, grip = 100f, route = "EMPTY_TO_DISPENSE", title = $"02 CAROUSEL -> {rr.id}", detail = $"Rotating {rr.name} over bottle", onEnter = () => { _carouselDeg = rr.angle; _dispensing = false; }});
+                _steps.Add(new Step { dur = 1.45f, pose = P_NEST_RETREAT, grip = 100f, route = "EMPTY_TO_DISPENSE", title = $"02 DOSING {rr.id} ({rr.name})", detail = $"Microdosing +{rr.dose:F1}g • Scale verifying",
+                    onEnter = () => { _dispensing = true; _streamColor = rr.col; },
+                    onTick = p => {
+                        _scaleWeight = Mathf.Lerp(sw, ew, p);
+                        _bottleFill = Mathf.Min(0.86f, (_scaleWeight / totalG) * 0.85f);
+                        _bottleColor = rr.col;
+                        CurrentFillPct = _bottleFill;
+                        machine?.SetBottleState("NEST", _bottleFill, _bottleColor, false);
+                        machine?.UpdateScaleLcd(_scaleWeight, totalG, $"DOSING {rr.id}");
+                    },
+                    onExit = () => { _dispensing = false; _scaleWeight = ew; }
+                });
+                cumW = ew;
             }
 
-            if (st.delivered && !_deliveredThisBatch)
+            _steps.Add(new Step { dur = 0.65f, pose = P_NEST_RETREAT, grip = 100f, route = "EMPTY_TO_DISPENSE", title = "02 WEIGHT VERIFIED", detail = $"Load Cell Scale confirmed {totalG:F2}g PASS", onEnter = () => {
+                _scaleVerified = true; _scaleWeight = totalG;
+                machine?.UpdateScaleLcd(totalG, totalG, "VERIFIED OK");
+            }});
+            _steps.Add(new Step { dur = 2.20f, pose = P_NEST_RETREAT, grip = 100f, route = "EMPTY_TO_DISPENSE", title = "02 ORBITAL MIXING", detail = "Integrated orbital mixer blending evenly",
+                onEnter = () => { _orbitalMixing = true; machine?.UpdateScaleLcd(totalG, totalG, "ORBITAL MIX"); },
+                onTick = p => {
+                    if (p > 0.45f) { _bottleColor = new Color(0.08f, 0.72f, 0.65f, 0.86f); machine?.SetBottleState("NEST", _bottleFill, _bottleColor, false); }
+                },
+                onExit = () => { _orbitalMixing = false; }
+            });
+            _steps.Add(new Step { dur = 1.55f, pose = P_NEST_RETREAT, grip = 100f, route = "EMPTY_TO_DISPENSE", title = "02 INLINE BARCODE LABELER", detail = $"Applying barcode label [{code}]",
+                onEnter = () => { _labeling = true; machine?.UpdateScaleLcd(totalG, totalG, "LABELING..."); },
+                onTick = p => {
+                    _labelExt = p < 0.55f ? (p / 0.55f) : Mathf.Max(0f, 1f - (p - 0.55f) / 0.45f);
+                    if (p >= 0.52f && !_bottleLabeled) { _bottleLabeled = true; machine?.SetBottleState("NEST", _bottleFill, _bottleColor, true); }
+                },
+                onExit = () => { _labeling = false; _labelExt = 0f; _bottleLabeled = true; machine?.SetBottleState("NEST", _bottleFill, _bottleColor, true); }
+            });
+
+            _steps.Add(new Step { dur = 0.80f, pose = P_NEST_APPROACH, grip = 100f, title = "02 UNCLAMPING BOTTLE", detail = "Approaching finished labeled bottle" });
+            _steps.Add(new Step { dur = 0.80f, pose = P_NEST_PLACE,    grip = 100f, title = "02 ENGAGING BOTTLE",   detail = "Positioning jaws around labeled bottle" });
+            _steps.Add(new Step { dur = 0.55f, pose = P_NEST_PLACE,    grip =  48f, title = "02 RELEASING CLAMP",   detail = "Gripped labeled bottle", onEnter = () => {
+                _nestClamped = false; _bottleLoc = "GRIPPER";
+                machine?.SetBottleState("GRIPPER", _bottleFill, _bottleColor, true);
+            }});
+            _steps.Add(new Step { dur = 0.80f, pose = P_NEST_APPROACH, grip =  48f, title = "02 ROUTING DECISION",  detail = "Checking Nurse/Doctor pickup readiness", onExit = () => AppendDestinationSteps(code, totalG) });
+        }
+
+        private void AppendDestinationSteps(string code, float totalG)
+        {
+            int openSlot = -1;
+            if (machine != null && machine.traySlots != null)
             {
-                _deliveredThisBatch = true;
-                if (deliveredVial != null) deliveredVial.SetActive(true);
-                if (machine != null)
+                for (int i = 0; i < machine.traySlots.Length; i++)
                 {
-                    machine.UpdateSlot(_nextTraySlot, true, true, $"Compounded Batch #{_nextTraySlot}");
-                    _nextTraySlot = (_nextTraySlot % 6) + 1;
-                    if (_nextTraySlot == 1)
+                    if (machine.traySlots[i] != null && !machine.traySlots[i].occupied)
                     {
-                        for (int s = 2; s <= 6; s++) machine.UpdateSlot(s, false, false, null);
+                        openSlot = i + 1;
+                        break;
                     }
                 }
             }
 
-            Array.Copy(st.pose, _workAngles, 6);
-            if (st.mix)
+            bool hatchBusy = machine != null && machine.IsHatchOccupied;
+            bool goDirectHatch = (staffReadyForPickup && !hatchBusy) || (openSlot < 0 && !hatchBusy);
+
+            if (goDirectHatch)
             {
-                _workAngles[5] = st.pose[5] + Mathf.Sin(p * Mathf.PI * 8f) * 44f;
-                _workAngles[4] = st.pose[4] + Mathf.Cos(p * Mathf.PI * 4f) * 10f;
+                _steps.Add(new Step { dur = 0.85f, pose = P_TRANSIT_CENTER, grip = 48f, route = "DIRECT_HATCH", title = "02 -> 04 DIRECT PICKUP HATCH", detail = $"Staff ready -> transferring {code} directly" });
+                _steps.Add(new Step { dur = 0.85f, pose = P_HATCH_APPROACH, grip = 48f, route = "DIRECT_HATCH", title = "04 PICKUP HATCH • ALIGN", detail = "Entering Transparent Pickup Hatch" });
+                _steps.Add(new Step { dur = 0.90f, pose = P_HATCH_PLACE,    grip = 48f, route = "DIRECT_HATCH", title = "04 PICKUP HATCH • PLACE", detail = "Seating bottle inside Hatch" });
+                _steps.Add(new Step { dur = 0.55f, pose = P_HATCH_PLACE,    grip = 100f, route = "DIRECT_HATCH", title = "04 READY IN PICKUP HATCH", detail = $"{code} waiting for medical staff!", onEnter = () => {
+                    _bottleLoc = "HATCH";
+                    machine?.SetBottleState("HATCH", _bottleFill, _bottleColor, true);
+                    machine?.SetHatchState(true, false, _bottleColor);
+                }});
+                _steps.Add(new Step { dur = 0.80f, pose = P_HATCH_RETREAT,  grip = 100f, route = "DIRECT_HATCH", title = "04 HATCH • RETRACT", detail = "Returning arm to Standby" });
+                _steps.Add(new Step { dur = 0.95f, pose = P_HOME,           grip = 100f, route = "DIRECT_HATCH", title = "READY FOR STAFF PICKUP", detail = $"Collect {code} from Compartment Hatch" });
             }
-            robotArm.SetTargetAngles(_workAngles);
+            else if (openSlot >= 1 && openSlot <= 4)
+            {
+                int sid = openSlot;
+                _steps.Add(new Step { dur = 0.85f, pose = P_TRANSIT_CENTER,         grip = 48f, route = "TO_STORAGE", title = $"02 -> 03 PREPARED SLOT {sid}", detail = $"Staff not ready -> storing {code} in Slot {sid}" });
+                _steps.Add(new Step { dur = 0.85f, pose = P_TRANSIT_RIGHT,          grip = 48f, route = "TO_STORAGE", title = $"03 PREPARED AREA • SLOT {sid}", detail = "Moving to 4-Slot Labeled Storage Grid" });
+                _steps.Add(new Step { dur = 0.85f, pose = P_PREP_APPROACH[sid - 1], grip = 48f, route = "TO_STORAGE", title = $"03 SLOT {sid} • ALIGNING", detail = $"Aligning {code} with Slot {sid}" });
+                _steps.Add(new Step { dur = 0.90f, pose = P_PREP_PLACE[sid - 1],    grip = 48f, route = "TO_STORAGE", title = $"03 SLOT {sid} • STORING",  detail = $"Storing labeled bottle in Slot {sid}" });
+                _steps.Add(new Step { dur = 0.55f, pose = P_PREP_PLACE[sid - 1],    grip = 100f, route = "TO_STORAGE", title = $"03 STORED IN SLOT {sid}", detail = $"{code} stored • Click Slot {sid} for On-Demand", onEnter = () => {
+                    _bottleLoc = "NONE";
+                    machine?.SetBottleState("NONE", 0f, _bottleColor, false);
+                    machine?.UpdatePreparedSlot(sid, true, code, $"Compounded Batch #{BatchCount}", totalG, _bottleColor);
+                }});
+                _steps.Add(new Step { dur = 0.80f, pose = P_PREP_APPROACH[sid - 1], grip = 100f, route = "TO_STORAGE", title = "03 RETRACTING", detail = "Returning arm to Standby" });
+                _steps.Add(new Step { dur = 0.95f, pose = P_HOME,                   grip = 100f, route = "TO_STORAGE", title = $"BATCH #{BatchCount} STORED (SLOT {sid})", detail = "Ready for On-Demand Pickup or next batch" });
+            }
+            else
+            {
+                _steps.Add(new Step { dur = 0.95f, pose = P_HOME, grip = 100f, title = "WORKSTATION FULL", detail = "Collect Hatch or retrieve a Prepared Slot" });
+            }
+        }
+
+        private void PushMicrodosingVisuals()
+        {
+            machine?.SetMicrodosingState(_carouselDeg, _nestClamped, _dispensing, _streamColor, _orbitalMixing, _labeling, _labelExt);
+        }
+
+        private void Update()
+        {
+            if (externalDashboardOverride) return;
+
+            if (_hatchDoorCloseTimer > 0f)
+            {
+                _hatchDoorCloseTimer = Mathf.Max(0f, _hatchDoorCloseTimer - Time.deltaTime);
+                if (_hatchDoorCloseTimer <= 0f && machine != null && !machine.IsHatchOccupied)
+                {
+                    machine.SetHatchState(false, false, _bottleColor);
+                }
+            }
+
+            if (robotArm == null) return;
+
+            if (machine != null && (machine.IsEmergencyStopActive || machine.IsRoofInterlockOpen))
+            {
+                CurrentStageTitle = "EMERGENCY STOP ACTIVE";
+                CurrentStageDetail = "Clear E-Stop or press Reset";
+                _dispensing = false; _orbitalMixing = false; _labeling = false;
+                PushMicrodosingVisuals();
+                machine.UpdateHepaBanner(CurrentStageTitle, CurrentStageDetail);
+                return;
+            }
+
+            if (CurrentState != RunState.Running)
+            {
+                if (towerLight != null)
+                {
+                    bool paused = CurrentState == RunState.Paused;
+                    towerLight.UpdateAutomaticState(false, false, false, paused ? "IDLE" : "READY", !paused);
+                }
+                return;
+            }
+
+            if (_stepIdx >= _steps.Count)
+            {
+                CurrentState = RunState.Completed;
+                return;
+            }
+
+            Step st = _steps[_stepIdx];
+            if (!st.entered)
+            {
+                st.entered = true;
+                st.onEnter?.Invoke();
+                if (!string.IsNullOrEmpty(st.route)) machine?.SetActiveRoute(st.route);
+                CurrentStageTitle = st.title ?? CurrentStageTitle;
+                CurrentStageDetail = st.detail ?? CurrentStageDetail;
+                machine?.UpdateHepaBanner(CurrentStageTitle, CurrentStageDetail);
+            }
+
+            _stepTime += Time.deltaTime * Mathf.Max(0.1f, speedMultiplier);
+            float p = Mathf.Clamp01(_stepTime / Mathf.Max(0.05f, st.dur));
+
+            if (st.pose != null) robotArm.SetTargetAngles(st.pose);
             robotArm.SetGripperValue(st.grip);
-            robotArm.SetHoldingVial(st.hold);
-
-            float fill = Mathf.Lerp(st.fillFrom, st.fillTo, p);
-            if (carriedLiquidColumn != null)
-            {
-                carriedLiquidColumn.gameObject.SetActive(st.hold && fill > 0.015f);
-                Vector3 sc = carriedLiquidColumn.localScale;
-                sc.y = Mathf.Max(0.001f, fill * 0.025f);
-                carriedLiquidColumn.localScale = sc;
-                Vector3 lp = carriedLiquidColumn.localPosition;
-                lp.y = -0.025f + sc.y;
-                carriedLiquidColumn.localPosition = lp;
-            }
-            if (carriedLiquidRenderer != null)
-            {
-                carriedLiquidRenderer.GetPropertyBlock(_mpb);
-                _mpb.SetColor(BaseColorId, st.color);
-                _mpb.SetColor(ColorId, st.color);
-                carriedLiquidRenderer.SetPropertyBlock(_mpb);
-            }
-
-            bool endVisible = st.delivered || st.deliveredVisible;
-            if (shelfVial != null) shelfVial.SetActive(!st.hold && !endVisible);
-            if (deliveredVial != null) deliveredVial.SetActive(endVisible);
-
-            if (st.pourIdx >= 0 && pourStreams != null && st.pourIdx < pourStreams.Length && pourStreams[st.pourIdx] != null)
-            {
-                pourStreams[st.pourIdx].SetActive(true);
-            }
+            st.onTick?.Invoke(p);
+            PushMicrodosingVisuals();
 
             if (towerLight != null)
             {
-                bool activeMotion = !(st.newBatch || st.deliveredVisible);
-                towerLight.UpdateAutomaticState(false, false, activeMotion, activeMotion ? "PLACING" : "READY", true);
+                towerLight.UpdateAutomaticState(false, false, true, "PLACING", true);
             }
 
             if (_stepTime >= st.dur)
             {
+                st.onExit?.Invoke();
                 _stepTime = 0f;
-                _stepIdx = (_stepIdx + 1) % _timeline.Length;
-            }
-        }
-
-        private void HideAllStreams()
-        {
-            if (pourStreams == null) return;
-            for (int i = 0; i < pourStreams.Length; i++)
-            {
-                if (pourStreams[i] != null) pourStreams[i].SetActive(false);
+                _stepIdx++;
+                if (_stepIdx >= _steps.Count)
+                {
+                    CurrentState = RunState.Completed;
+                    towerLight?.UpdateAutomaticState(false, false, false, "READY", true);
+                }
             }
         }
     }

@@ -35,6 +35,15 @@ namespace TheDilution.Editor
             BuildVRScene(interactiveDialog: true);
         }
 
+        /// <summary>
+        /// Headless Unity batchmode entry point:
+        /// -executeMethod TheDilution.Editor.TheDilutionVRSetup.BuildVRSceneBatch
+        /// </summary>
+        public static void BuildVRSceneBatch()
+        {
+            BuildVRScene(interactiveDialog: false);
+        }
+
         [MenuItem("TheDilution/VR (Meta Quest)/2. Configure OpenXR & Meta Quest Settings", false, 41)]
         public static void ConfigureQuestOpenXRMenu()
         {
@@ -84,15 +93,15 @@ namespace TheDilution.Editor
             var chamberLightObj = new GameObject("ChamberInteriorLight");
             var chamberLight = chamberLightObj.AddComponent<Light>();
             chamberLight.type = LightType.Point;
-            chamberLight.color = new Color(0.94f, 0.98f, 1.0f);
-            chamberLight.intensity = 0.52f;
-            chamberLight.range = 1.45f;
-            chamberLightObj.transform.position = new Vector3(0f, 1.38f, 0.12f);
+            chamberLight.color = new Color(0.96f, 0.99f, 1.0f);
+            chamberLight.intensity = 0.85f;
+            chamberLight.range = 3.80f;
+            chamberLightObj.transform.position = new Vector3(0f, 1.76f, 0.0f);
 
-            // 2. True 1:1 Human-Scale ISO-5 Pharmaceutical Cleanroom (Floor at Y = 0.00m, Workbench Top at Y = 0.88m)
+            // 2. Grand 1:1 Human-Scale Hospital Sterile Compounding Pharmacy Suite (Floor Y = 0.00m, Island Top Y = 0.66m)
             GameObject workbenchRoot = BuildVRCleanroomEnvironment();
 
-            // 3. Complete The Dilution Machine + Official myCobot 280 Pi at 1:1 Real Lab Scale on Workbench (Y = 0.88m)
+            // 3. Flagship 2.24m x 2.04m 4-Section Hospital Compounding Workstation on Equipment Island (Y = 0.66m)
             var machineRoot = new GameObject("TheDilution_DigitalTwin");
             TheDilutionSceneBuilder.BuildCompleteMachineInScene(
                 machineRoot.transform,
@@ -100,10 +109,12 @@ namespace TheDilution.Editor
                 out var towerLightCtrl,
                 out var robotCtrl
             );
-            machineRoot.transform.position = new Vector3(0f, 0.88f, 0f);
+            var dilutionCtrl = machineRoot.GetComponent<AutonomousDilutionController>();
+            if (dilutionCtrl != null) dilutionCtrl.autoRunOnStart = false;
+            machineRoot.transform.position = new Vector3(0f, 0.66f, 0f);
             machineRoot.transform.localScale = Vector3.one;
 
-            // 4. VR Scale Switcher (A / X button toggles 1:1 Real Lab Scale <-> 2.4x Walkthrough Scale!)
+            // 4. VR Scale Switcher (A / X button toggles 1:1 Grand Hospital Scale <-> 1.55x Walk-In Scale!)
             var scaleSwitcherObj = new GameObject("VRScaleController");
             var scaleSwitcher = scaleSwitcherObj.AddComponent<VRScaleSwitcher>();
             scaleSwitcher.machineRoot = machineRoot.transform;
@@ -111,12 +122,21 @@ namespace TheDilution.Editor
             scaleSwitcher.chamberInteriorLight = chamberLight;
             scaleSwitcher.towerHaloLight = towerLightCtrl.statusHaloLight;
             scaleSwitcher.labScale = 1.0f;
-            scaleSwitcher.labMachinePosition = new Vector3(0f, 0.88f, 0f);
-            scaleSwitcher.walkthroughScale = 2.40f;
-            scaleSwitcher.walkthroughMachinePosition = new Vector3(0f, 0.0f, 0.45f);
+            scaleSwitcher.labMachinePosition = new Vector3(0f, 0.66f, 0f);
+            scaleSwitcher.walkthroughScale = 1.55f;
+            scaleSwitcher.walkthroughMachinePosition = new Vector3(0f, 0.0f, 0.35f);
 
-            // 5. Meta Quest OpenXR Player Rig (6-DOF Head + Left/Right Controllers + Lasers + Locomotion)
-            BuildMetaQuestRig(scaleSwitcher, machineCtrl, towerLightCtrl);
+            // 5. 3D Job ID Registration & Login Access Terminal
+            var authManager = BuildVRJobAuthTerminal(dilutionCtrl);
+
+            // 6. 3D Wireless Machine Remote Control (Manual START / PAUSE / HOME / E-STOP)
+            var remoteCtrl = BuildVRWirelessRemote(dilutionCtrl, machineCtrl, authManager, scaleSwitcher);
+
+            // 7. 3D Human Doctor / Nurse Clinical Assistant ("Dr. Aina") + Guidance Holo-Board
+            var assistantCtrl = BuildClinicalAssistant(authManager, dilutionCtrl, machineCtrl);
+
+            // 8. Meta Quest OpenXR Player Rig (6-DOF Head + Left/Right Controllers + Lasers + Locomotion)
+            BuildMetaQuestRig(scaleSwitcher, machineCtrl, towerLightCtrl, dilutionCtrl, authManager, assistantCtrl, remoteCtrl);
 
             // 6. Keep DigitalTwinWebBridge ready (disabled live polling during static inspection; flip true for live autonomous sync!)
             var bridgeObj = new GameObject("DigitalTwinBridge");
@@ -150,154 +170,690 @@ namespace TheDilution.Editor
         private static GameObject BuildVRCleanroomEnvironment()
         {
             var envRoot = new GameObject("PharmaceuticalCleanroom_VR").transform;
+            const string EnvTex = "Assets/TheDilution/Textures/Environment";
 
-            Material matStainless = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_StainlessSteel", new Color(0.74f, 0.78f, 0.81f), 0.84f, 0.66f);
-            Material matStainlessDark = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_StainlessFrame", new Color(0.54f, 0.58f, 0.62f), 0.78f, 0.52f);
-            Material matBenchMat = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_ESDMat", new Color(0.10f, 0.17f, 0.25f), 0.08f, 0.32f);
-            Material matWallPanel = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CleanroomWall", new Color(0.86f, 0.90f, 0.93f), 0.04f, 0.42f);
-            Material matWallAccent = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_TealStripe", new Color(0.05f, 0.56f, 0.55f), 0.08f, 0.48f);
-            Material matMullion = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_AluMullion", new Color(0.68f, 0.73f, 0.77f), 0.78f, 0.58f);
-            Material matFloor = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_EpoxyFloor", new Color(0.72f, 0.79f, 0.84f), 0.06f, 0.56f);
-            Material matFloorSeam = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_EpoxySeam", new Color(0.56f, 0.64f, 0.71f), 0.05f, 0.35f);
-            Material matCeiling = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CeilingPanel", new Color(0.90f, 0.93f, 0.95f), 0.02f, 0.30f);
-            Material matHepaGrille = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_HEPAGrille", new Color(0.64f, 0.70f, 0.74f), 0.68f, 0.42f);
-            Material matWindowGlass = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Pharma_CleanroomGlass", new Color(0.72f, 0.90f, 0.96f, 0.24f), 0.08f, 0.92f);
-            Material matCorridorBack = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CorridorDepth", new Color(0.16f, 0.30f, 0.40f), 0.05f, 0.35f);
-            Material matBezel = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_MonitorBezel", new Color(0.08f, 0.11f, 0.15f), 0.35f, 0.45f);
-            Material matAmberBottle = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Pharma_AmberGlass", new Color(0.62f, 0.28f, 0.05f, 0.82f), 0.05f, 0.88f);
+            // Realistic Textured Hospital-Pharmaceutical PBR Materials
+            Material matStainless = TheDilutionSceneBuilder.GetOrCreateTiledUrpMaterial("Pharma_StainlessSteel", $"{EnvTex}/brushed_stainless_steel.png", new Color(0.88f, 0.91f, 0.93f), 0.78f, 0.64f, new Vector2(3f, 2f));
+            Material matStainlessDark = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_StainlessFrame", new Color(0.56f, 0.61f, 0.66f), 0.78f, 0.54f);
+            Material matIslandWhite = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_IslandWhite", new Color(0.95f, 0.97f, 0.99f), 0.05f, 0.48f);
+            Material matBenchMat = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_ESDMat", new Color(0.11f, 0.19f, 0.27f), 0.08f, 0.34f);
+            Material matWallPanel = TheDilutionSceneBuilder.GetOrCreateTiledUrpMaterial("Pharma_CleanroomWall", $"{EnvTex}/hospital_wall_cladding.png", Color.white, 0.04f, 0.42f, new Vector2(5f, 2f));
+            Material matWallAccent = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_TealStripe", new Color(0.05f, 0.54f, 0.54f), 0.08f, 0.48f);
+            Material matMullion = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_AluMullion", new Color(0.72f, 0.77f, 0.81f), 0.76f, 0.60f);
+            Material matFloor = TheDilutionSceneBuilder.GetOrCreateTiledUrpMaterial("Pharma_EpoxyFloor", $"{EnvTex}/hospital_floor_terrazzo.png", Color.white, 0.06f, 0.56f, new Vector2(7f, 6f));
+            Material matCeiling = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CeilingPanel", new Color(0.92f, 0.95f, 0.97f), 0.02f, 0.32f);
+            Material matHepaGrille = TheDilutionSceneBuilder.GetOrCreateTiledUrpMaterial("Pharma_HEPAGrille", $"{EnvTex}/hepa_perforated_grille.png", Color.white, 0.62f, 0.46f, new Vector2(2f, 2f));
+            Material matWindowGlass = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Pharma_CleanroomGlass", new Color(0.78f, 0.94f, 0.99f, 0.16f), 0.08f, 0.95f);
+            Material matBezel = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_MonitorBezel", new Color(0.08f, 0.11f, 0.15f), 0.35f, 0.48f);
+            Material matAmberBottle = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Pharma_AmberGlass", new Color(0.62f, 0.28f, 0.05f, 0.84f), 0.05f, 0.88f);
             Material matClearBottle = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Pharma_ClearGlass", new Color(0.84f, 0.96f, 1.0f, 0.58f), 0.05f, 0.92f);
             Material matCapTeal = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CapTeal", new Color(0.04f, 0.72f, 0.64f), 0.05f, 0.55f);
             Material matCapBlue = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CapBlue", new Color(0.08f, 0.44f, 0.86f), 0.05f, 0.55f);
             Material matCapWhite = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_CapWhite", new Color(0.94f, 0.96f, 0.97f), 0.02f, 0.45f);
-            Material matBin = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_SterileBin", new Color(0.14f, 0.48f, 0.68f), 0.05f, 0.38f);
+            Material matBin = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_SterileBin", new Color(0.10f, 0.46f, 0.64f), 0.05f, 0.40f);
             Material matLedTroffer = TheDilutionSceneBuilder.GetOrCreateEmissiveMaterial("Pharma_LEDTroffer", Color.white);
-            matLedTroffer.SetColor("_EmissionColor", new Color(0.92f, 0.97f, 1.0f) * 2.2f);
+            matLedTroffer.SetColor("_EmissionColor", new Color(0.94f, 0.98f, 1.0f) * 2.2f);
             EditorUtility.SetDirty(matLedTroffer);
 
-            float ceilY = 3.60f;
+            float ceilY = 4.10f;
             float roomMidY = ceilY * 0.5f;
-            float backZ = 2.45f;
-            float sideX = 5.20f;
+            float backZ = 3.80f;
+            float sideX = 6.80f;
 
-            // --- A. Cleanroom Epoxy Floor (Y = 0.00m XR Floor Origin!) ---
+            // --- A. Seamless Hospital Terrazzo Cleanroom Floor (Y = 0.00m XR Floor Origin!) ---
             TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("CleanroomEpoxyFloor", envRoot,
-                new Vector3(0f, -0.04f, -0.8f), new Vector3(11.0f, 0.08f, 10.0f), matFloor));
-            for (float gx = -4.5f; gx <= 4.5f; gx += 1.0f)
-                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"FloorSeamX_{gx:F1}", envRoot,
-                    new Vector3(gx, 0.001f, -0.8f), new Vector3(0.012f, 0.002f, 9.5f), matFloorSeam));
-            for (float gz = -4.5f; gz <= 2.5f; gz += 1.0f)
-                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"FloorSeamZ_{gz:F1}", envRoot,
-                    new Vector3(0f, 0.001f, gz), new Vector3(10.5f, 0.002f, 0.012f), matFloorSeam));
+                new Vector3(0f, -0.04f, -1.5f), new Vector3(14.2f, 0.08f, 11.4f), matFloor));
 
-            // --- B. True 1:1 Ergonomic Stainless Pharmaceutical Workbench (Top Surface = Y 0.88m) ---
-            // Automatically toggled hidden when switching to 2.4x floor Walkthrough Scale!
+            // --- B. Architectural Hospital Equipment Island Pedestal (2.64m W x 2.38m D, Top Surface = Y 0.66m) ---
+            // Clean architectural hospital compounding cabinet base; toggled hidden in 1.55x Walk-In Scale!
             var benchRoot = new GameObject("StainlessPharmaWorkbench_1to1");
             benchRoot.transform.SetParent(envRoot, false);
             Transform bt = benchRoot.transform;
 
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_Top", bt, new Vector3(0f, 0.855f, 0.08f), new Vector3(2.20f, 0.05f, 1.24f), matStainless));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_Backsplash", bt, new Vector3(0f, 0.94f, 0.68f), new Vector3(2.20f, 0.14f, 0.03f), matStainless));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_ESDMat", bt, new Vector3(0f, 0.881f, 0.07f), new Vector3(0.92f, 0.003f, 0.98f), matBenchMat));
+            float islW = 2.64f, islD = 2.38f;
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_Top", bt, new Vector3(0f, 0.635f, 0f), new Vector3(islW, 0.05f, islD), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_TealTrim", bt, new Vector3(0f, 0.592f, 0f), new Vector3(islW - 0.06f, 0.036f, islD - 0.06f), matWallAccent));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_CabinetBody", bt, new Vector3(0f, 0.315f, 0f), new Vector3(islW - 0.12f, 0.52f, islD - 0.12f), matIslandWhite));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_ToeKick", bt, new Vector3(0f, 0.035f, 0f), new Vector3(islW - 0.24f, 0.07f, islD - 0.24f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_ESDMat", bt, new Vector3(0f, 0.662f, 0f), new Vector3(2.34f, 0.004f, 2.14f), matBenchMat));
+            for (int c = -1; c <= 1; c++)
+            {
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"IslandDoor_{c + 2}", bt, new Vector3(c * 0.78f, 0.32f, -(islD - 0.10f) * 0.5f), new Vector3(0.70f, 0.44f, 0.018f), matStainless));
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"IslandHandle_{c + 2}", bt, new Vector3(c * 0.78f, 0.47f, -(islD - 0.06f) * 0.5f), new Vector3(0.20f, 0.016f, 0.022f), matStainlessDark));
+            }
 
-            Vector2[] legXZ = { new Vector2(-1.02f, -0.46f), new Vector2(1.02f, -0.46f), new Vector2(-1.02f, 0.62f), new Vector2(1.02f, 0.62f) };
-            for (int i = 0; i < legXZ.Length; i++)
-                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder($"Workbench_Leg_{i + 1}", bt, new Vector3(legXZ[i].x, 0.42f, legXZ[i].y), new Vector3(0.055f, 0.42f, 0.055f), matStainlessDark));
-
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Workbench_LowerShelf", bt, new Vector3(0f, 0.24f, 0.08f), new Vector3(2.04f, 0.035f, 1.08f), matStainlessDark));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SterileSupplyBin_L", bt, new Vector3(-0.62f, 0.40f, 0.12f), new Vector3(0.45f, 0.28f, 0.40f), matBin));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SterileSupplyBin_R", bt, new Vector3(0.62f, 0.40f, 0.12f), new Vector3(0.45f, 0.28f, 0.40f), matBin));
-
-            // 1:1 Flanking Pharma Lab Props on the Workbench
-            var rackRoot = new GameObject("SterileVialRack").transform;
-            rackRoot.SetParent(bt, false);
-            rackRoot.localPosition = new Vector3(-0.76f, 0.88f, 0.08f);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("VialRack_Base", rackRoot, new Vector3(0f, 0.015f, 0f), new Vector3(0.28f, 0.03f, 0.18f), matStainlessDark));
-            for (int r = 0; r < 2; r++)
-                for (int c = 0; c < 4; c++)
-                    TheDilutionSceneBuilder.CreatePharmaBottle(rackRoot, $"RackVial_{r}_{c}",
-                        new Vector3(-0.09f + c * 0.06f, 0.03f, -0.04f + r * 0.08f), 0.032f, 0.095f, matClearBottle, ((r + c) % 2 == 0) ? matCapTeal : matCapBlue);
-
-            var rightProps = new GameObject("DiluentReagentStation").transform;
-            rightProps.SetParent(bt, false);
-            rightProps.localPosition = new Vector3(0.76f, 0.88f, 0.10f);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("StainlessTray", rightProps, new Vector3(0f, 0.01f, -0.15f), new Vector3(0.28f, 0.02f, 0.20f), matStainless));
-            TheDilutionSceneBuilder.CreatePharmaBottle(rightProps, "DiluentCarboy_Saline", new Vector3(-0.06f, 0f, 0.16f), 0.11f, 0.24f, matClearBottle, matCapTeal);
-            TheDilutionSceneBuilder.CreatePharmaBottle(rightProps, "DiluentCarboy_Buffer", new Vector3(0.10f, 0f, 0.18f), 0.10f, 0.21f, matAmberBottle, matCapWhite);
-
-            // Angled VR Controls Guide Card standing on left-front corner of workbench
+            // Sleek Free-Standing VR Controls Guide Pedestal at Left-Front (completely clear of the 2.64m island!)
             var guideStand = new GameObject("VRControlsGuideStand").transform;
             guideStand.SetParent(bt, false);
-            guideStand.localPosition = new Vector3(-0.82f, 1.04f, -0.34f);
-            guideStand.localRotation = Quaternion.Euler(14f, 28f, 0f);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GuideBezel", guideStand, new Vector3(0f, 0f, 0.008f), new Vector3(0.38f, 0.265f, 0.014f), matBezel));
-            TheDilutionSceneBuilder.CreateEnvQuad(guideStand, "GuideFace", "vr_controls_card.png", Vector3.zero, Quaternion.identity, new Vector2(0.365f, 0.252f), 0.35f);
+            guideStand.localPosition = new Vector3(-1.62f, 1.06f, -1.24f);
+            guideStand.localRotation = Quaternion.Euler(14f, 26f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Guide_Base", guideStand, new Vector3(0f, -1.04f, 0.04f), new Vector3(0.32f, 0.014f, 0.32f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Guide_Pole", guideStand, new Vector3(0f, -0.52f, 0.04f), new Vector3(0.042f, 0.52f, 0.042f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GuideBezel", guideStand, new Vector3(0f, 0f, 0.008f), new Vector3(0.42f, 0.295f, 0.016f), matBezel));
+            TheDilutionSceneBuilder.CreateEnvQuad(guideStand, "GuideFace", "vr_controls_card.png", Vector3.zero, Quaternion.identity, new Vector2(0.405f, 0.280f), 0.35f);
 
-            // --- C. Modular ISO-5 Cleanroom Walls & Ceiling ---
+            // --- C. Grand Modular Hospital Pharmacy Cleanroom Walls & Ceiling (13.6m x 10.6m x 4.1m) ---
             var wallsRoot = new GameObject("CleanroomWalls_VR").transform;
             wallsRoot.SetParent(envRoot, false);
 
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Back", wallsRoot, new Vector3(0f, roomMidY, backZ), new Vector3(10.6f, ceilY, 0.12f), matWallPanel));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Left", wallsRoot, new Vector3(-sideX, roomMidY, -1.3f), new Vector3(0.12f, ceilY, 8.8f), matWallPanel));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Right", wallsRoot, new Vector3(sideX, roomMidY, -1.3f), new Vector3(0.12f, ceilY, 8.8f), matWallPanel));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_BehindPlayer", wallsRoot, new Vector3(0f, roomMidY, -5.6f), new Vector3(10.6f, ceilY, 0.12f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Back", wallsRoot, new Vector3(0f, roomMidY, backZ), new Vector3(13.8f, ceilY, 0.14f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Left", wallsRoot, new Vector3(-sideX, roomMidY, -1.5f), new Vector3(0.14f, ceilY, 10.8f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_Right", wallsRoot, new Vector3(sideX, roomMidY, -1.5f), new Vector3(0.14f, ceilY, 10.8f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Wall_BehindPlayer", wallsRoot, new Vector3(0f, roomMidY, -6.8f), new Vector3(13.8f, ceilY, 0.14f), matWallPanel));
 
-            // Sanitary Kickplates & Medical Teal Accent Band
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Kickplate_Back", wallsRoot, new Vector3(0f, 0.11f, backZ - 0.07f), new Vector3(10.4f, 0.22f, 0.025f), matStainlessDark));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Back", wallsRoot, new Vector3(0f, 1.05f, backZ - 0.065f), new Vector3(10.4f, 0.09f, 0.012f), matWallAccent));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Left", wallsRoot, new Vector3(-sideX + 0.065f, 1.05f, -1.3f), new Vector3(0.012f, 0.09f, 8.6f), matWallAccent));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Right", wallsRoot, new Vector3(sideX - 0.065f, 1.05f, -1.3f), new Vector3(0.012f, 0.09f, 8.6f), matWallAccent));
+            // Sanitary Stainless Cove Kickplates & Medical Teal Dado Band
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Kickplate_Back", wallsRoot, new Vector3(0f, 0.11f, backZ - 0.08f), new Vector3(13.6f, 0.22f, 0.025f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Back", wallsRoot, new Vector3(0f, 1.08f, backZ - 0.075f), new Vector3(13.6f, 0.11f, 0.014f), matWallAccent));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Left", wallsRoot, new Vector3(-sideX + 0.075f, 1.08f, -1.5f), new Vector3(0.014f, 0.11f, 10.6f), matWallAccent));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TealStripe_Right", wallsRoot, new Vector3(sideX - 0.075f, 1.08f, -1.5f), new Vector3(0.014f, 0.11f, 10.6f), matWallAccent));
 
-            for (float mx = -4.5f; mx <= 4.5f; mx += 1.5f)
-                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"Mullion_{mx:F1}", wallsRoot, new Vector3(mx, roomMidY, backZ - 0.065f), new Vector3(0.038f, ceilY, 0.025f), matMullion));
+            for (float mx = -6.0f; mx <= 6.0f; mx += 1.5f)
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"Mullion_{mx:F1}", wallsRoot, new Vector3(mx, roomMidY, backZ - 0.075f), new Vector3(0.038f, ceilY, 0.025f), matMullion));
 
-            // Back-Left Cleanroom Observation Window
-            var winRoot = new GameObject("ObservationWindow").transform;
+            // Back-Left: Large Photorealistic Hospital Corridor Observation Window (3.40m x 1.92m!)
+            var winRoot = new GameObject("HospitalObservationWindow").transform;
             winRoot.SetParent(wallsRoot, false);
-            winRoot.localPosition = new Vector3(-2.70f, 1.85f, backZ - 0.07f);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Corridor", winRoot, new Vector3(0f, 0f, 0.015f), new Vector3(2.30f, 1.35f, 0.02f), matCorridorBack));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Light", winRoot, new Vector3(0f, 0.55f, 0.004f), new Vector3(2.00f, 0.06f, 0.02f), matLedTroffer));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Glass", winRoot, new Vector3(0f, 0f, -0.01f), new Vector3(2.28f, 1.32f, 0.012f), matWindowGlass));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Top", winRoot, new Vector3(0f, 0.69f, -0.02f), new Vector3(2.42f, 0.06f, 0.05f), matMullion));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Bot", winRoot, new Vector3(0f, -0.69f, -0.02f), new Vector3(2.42f, 0.06f, 0.05f), matMullion));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Mid", winRoot, new Vector3(0f, 0f, -0.02f), new Vector3(0.045f, 1.36f, 0.045f), matMullion));
+            winRoot.localPosition = new Vector3(-3.50f, 1.96f, backZ - 0.08f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_FrameOuter", winRoot, new Vector3(0f, 0f, 0.02f), new Vector3(3.56f, 2.06f, 0.05f), matMullion));
+            TheDilutionSceneBuilder.CreateEnvQuad(winRoot, "Win_HospitalCorridor", "hospital_corridor_window.png", new Vector3(0f, 0f, -0.012f), Quaternion.identity, new Vector2(3.40f, 1.91f), 0.42f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Glass", winRoot, new Vector3(0f, 0f, -0.026f), new Vector3(3.40f, 1.91f, 0.010f), matWindowGlass));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Win_Sill", winRoot, new Vector3(0f, -1.04f, -0.035f), new Vector3(3.64f, 0.07f, 0.12f), matStainless));
 
-            // Center-Top ISO-5 Pharma Sign & Right-Back GMP Monitor
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("ISO5_SignBezel", wallsRoot, new Vector3(0f, 2.82f, backZ - 0.08f), new Vector3(2.58f, 0.66f, 0.035f), matBezel));
-            TheDilutionSceneBuilder.CreateEnvQuad(wallsRoot, "ISO5_SignFace", "pharma_cleanroom_sign.png", new Vector3(0f, 2.82f, backZ - 0.102f), Quaternion.identity, new Vector2(2.50f, 0.625f), 0.28f);
+            // Center-Top: Backlit Hospital Pharmacy Header Plaque & Right-Back EHR Telemetry Monitor
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("ISO5_SignBezel", wallsRoot, new Vector3(0f, 3.22f, backZ - 0.09f), new Vector3(3.30f, 0.84f, 0.04f), matBezel));
+            TheDilutionSceneBuilder.CreateEnvQuad(wallsRoot, "ISO5_SignFace", "hospital_pharmacy_wall_sign.png", new Vector3(0f, 3.22f, backZ - 0.115f), Quaternion.identity, new Vector2(3.20f, 0.80f), 0.36f);
 
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GMP_MonitorBezel", wallsRoot, new Vector3(2.45f, 1.98f, backZ - 0.08f), new Vector3(1.52f, 0.88f, 0.04f), matBezel));
-            TheDilutionSceneBuilder.CreateEnvQuad(wallsRoot, "GMP_MonitorScreen", "pharma_monitor_screen.png", new Vector3(2.45f, 1.98f, backZ - 0.105f), Quaternion.identity, new Vector2(1.45f, 0.815f), 0.45f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GMP_MonitorBezel", wallsRoot, new Vector3(3.40f, 2.05f, backZ - 0.09f), new Vector3(2.26f, 1.30f, 0.05f), matBezel));
+            TheDilutionSceneBuilder.CreateEnvQuad(wallsRoot, "GMP_MonitorScreen", "hospital_ehr_telemetry_screen.png", new Vector3(3.40f, 2.05f, backZ - 0.120f), Quaternion.identity, new Vector2(2.16f, 1.22f), 0.48f);
 
-            // Wall Reagent Shelf below GMP Monitor
-            var shelfRoot = new GameObject("PharmaReagentShelf").transform;
+            // Tidy Brushed-Stainless Back-Right Credenza below EHR Monitor
+            var shelfRoot = new GameObject("PharmaReagentCredenza").transform;
             shelfRoot.SetParent(wallsRoot, false);
-            shelfRoot.localPosition = new Vector3(2.45f, 1.24f, backZ - 0.22f);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("ShelfDeck", shelfRoot, Vector3.zero, new Vector3(1.55f, 0.03f, 0.28f), matStainless));
+            shelfRoot.localPosition = new Vector3(3.40f, 0f, backZ - 0.42f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Credenza_Body", shelfRoot, new Vector3(0f, 0.44f, 0f), new Vector3(2.40f, 0.88f, 0.62f), matIslandWhite));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Credenza_Top", shelfRoot, new Vector3(0f, 0.90f, 0f), new Vector3(2.46f, 0.04f, 0.66f), matStainless));
             for (int i = 0; i < 5; i++)
             {
-                float bx = -0.56f + i * 0.28f;
+                float bx = -0.80f + i * 0.40f;
                 bool amber = (i % 2 == 0);
-                TheDilutionSceneBuilder.CreatePharmaBottle(shelfRoot, $"WallBottle_{i + 1}", new Vector3(bx, 0.015f, 0f), 0.085f, 0.22f,
+                TheDilutionSceneBuilder.CreatePharmaBottle(shelfRoot, $"WallBottle_{i + 1}", new Vector3(bx, 0.92f, 0.05f), 0.095f, 0.24f,
                     amber ? matAmberBottle : matClearBottle, amber ? matCapWhite : matCapTeal);
             }
 
-            // Suspended Cleanroom Ceiling + HEPA Grilles + LED Troffers
+            // Right Perimeter Wall: Authentic USP <797> Hospital Protocol Wall Placard
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("USP_Bezel", wallsRoot, new Vector3(sideX - 0.09f, 1.85f, 1.75f), new Vector3(0.035f, 1.56f, 1.18f), matMullion));
+            TheDilutionSceneBuilder.CreateEnvQuad(wallsRoot, "USP_Face", "hospital_poster_usp797.png", new Vector3(sideX - 0.112f, 1.85f, 1.75f), Quaternion.Euler(0f, 90f, 0f), new Vector2(1.12f, 1.50f), 0.18f);
+
+            // Suspended Cleanroom Ceiling + Perforated HEPA Arrays + Daylight LED Troffers
             var ceilRoot = new GameObject("CleanroomCeiling").transform;
             ceilRoot.SetParent(envRoot, false);
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("CeilingSlab", ceilRoot, new Vector3(0f, ceilY, -1.3f), new Vector3(10.8f, 0.10f, 9.0f), matCeiling));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("HEPA_L", ceilRoot, new Vector3(-0.75f, ceilY - 0.06f, 0.10f), new Vector3(1.25f, 0.06f, 1.25f), matHepaGrille));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("HEPA_R", ceilRoot, new Vector3(0.75f, ceilY - 0.06f, 0.10f), new Vector3(1.25f, 0.06f, 1.25f), matHepaGrille));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_1", ceilRoot, new Vector3(-2.6f, ceilY - 0.055f, 0.0f), new Vector3(1.6f, 0.03f, 0.38f), matLedTroffer));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_2", ceilRoot, new Vector3(2.6f, ceilY - 0.055f, 0.0f), new Vector3(1.6f, 0.03f, 0.38f), matLedTroffer));
-            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_3", ceilRoot, new Vector3(0.0f, ceilY - 0.055f, -2.0f), new Vector3(2.2f, 0.03f, 0.38f), matLedTroffer));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("CeilingSlab", ceilRoot, new Vector3(0f, ceilY, -1.5f), new Vector3(14.0f, 0.10f, 11.0f), matCeiling));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("HEPA_L", ceilRoot, new Vector3(-0.95f, ceilY - 0.06f, 0.05f), new Vector3(1.55f, 0.06f, 1.55f), matHepaGrille));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("HEPA_R", ceilRoot, new Vector3( 0.95f, ceilY - 0.06f, 0.05f), new Vector3(1.55f, 0.06f, 1.55f), matHepaGrille));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_1", ceilRoot, new Vector3(-3.4f, ceilY - 0.055f, 0.0f), new Vector3(2.2f, 0.03f, 0.45f), matLedTroffer));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_2", ceilRoot, new Vector3( 3.4f, ceilY - 0.055f, 0.0f), new Vector3(2.2f, 0.03f, 0.45f), matLedTroffer));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("LED_Panel_3", ceilRoot, new Vector3( 0.0f, ceilY - 0.055f, -2.8f), new Vector3(2.8f, 0.03f, 0.45f), matLedTroffer));
+
+            // --- D. Clean Perimeter Hospital Pharmacy Furnishings (Spacious, Organized, Zero Clutter!) ---
+            BuildExpandedCleanroomLabProps(envRoot, matStainless, matStainlessDark, matBenchMat, matWallPanel, matMullion,
+                matWindowGlass, matBezel, matAmberBottle, matClearBottle, matCapTeal, matCapBlue, matCapWhite, matBin, matLedTroffer);
 
             return benchRoot;
         }
 
-        private static void BuildMetaQuestRig(VRScaleSwitcher scaleSwitcher, TheDilutionMachineController machineCtrl, TowerLightController towerLightCtrl)
+        private static void BuildExpandedCleanroomLabProps(
+            Transform envRoot,
+            Material matStainless, Material matStainlessDark, Material matBenchMat,
+            Material matWallPanel, Material matMullion, Material matWindowGlass,
+            Material matBezel, Material matAmberBottle, Material matClearBottle,
+            Material matCapTeal, Material matCapBlue, Material matCapWhite,
+            Material matBin, Material matLedTroffer)
+        {
+            var propsRoot = new GameObject("ExpandedMedicalLabProps").transform;
+            propsRoot.SetParent(envRoot, false);
+
+            Material matWhiteBox = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_WhiteEquipment", new Color(0.92f, 0.94f, 0.96f), 0.05f, 0.55f);
+            Material matDarkMetal = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_DarkHardware", new Color(0.16f, 0.19f, 0.24f), 0.60f, 0.48f);
+            Material matChrome = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_Chrome", new Color(0.84f, 0.88f, 0.92f), 0.90f, 0.82f);
+            Material matBioRed = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_BiohazardRed", new Color(0.84f, 0.14f, 0.14f), 0.08f, 0.52f);
+            Material matSharpsYellow = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_SharpsYellow", new Color(0.92f, 0.72f, 0.06f), 0.08f, 0.50f);
+            Material matIvBag = TheDilutionSceneBuilder.GetOrCreateTransparentMaterial("Lab_IVSalineBag", new Color(0.82f, 0.92f, 1.0f, 0.72f), 0.05f, 0.85f);
+            Material matDoorMetal = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_AirlockDoor", new Color(0.78f, 0.83f, 0.88f), 0.52f, 0.58f);
+            Material matSafetyLine = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_SafetyBorder", new Color(0.05f, 0.58f, 0.54f), 0.08f, 0.45f);
+            Material matFloorMat = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_OperatorMat", new Color(0.12f, 0.16f, 0.23f), 0.04f, 0.20f);
+
+            // 1. Center Operator Anti-Fatigue Floor Mat & Safety Perimeter Markings (Grand 2.64m x 2.38m Island)
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("OperatorFloorMat", propsRoot, new Vector3(0f, 0.006f, -1.78f), new Vector3(2.60f, 0.012f, 0.80f), matFloorMat));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SafetyLine_Front", propsRoot, new Vector3(0f, 0.002f, -2.35f), new Vector3(4.10f, 0.003f, 0.035f), matSafetyLine));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SafetyLine_Back", propsRoot, new Vector3(0f, 0.002f, 1.75f), new Vector3(4.10f, 0.003f, 0.035f), matSafetyLine));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SafetyLine_Left", propsRoot, new Vector3(-2.05f, 0.002f, -0.30f), new Vector3(0.035f, 0.003f, 4.14f), matSafetyLine));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SafetyLine_Right", propsRoot, new Vector3(2.05f, 0.002f, -0.30f), new Vector3(0.035f, 0.003f, 4.14f), matSafetyLine));
+
+            // 2. LEFT WALL: Class II Biosafety Laminar Flow Hood (X = -6.08, Z = +0.10)
+            var hood = new GameObject("BiosafetyLaminarHood").transform;
+            hood.SetParent(propsRoot, false);
+            hood.localPosition = new Vector3(-6.08f, 0f, 0.10f);
+            hood.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Base", hood, new Vector3(0f, 0.425f, 0f), new Vector3(1.75f, 0.85f, 0.82f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Deck", hood, new Vector3(0f, 0.875f, 0.02f), new Vector3(1.78f, 0.05f, 0.86f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Back", hood, new Vector3(0f, 1.45f, -0.36f), new Vector3(1.75f, 1.15f, 0.10f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_SideL", hood, new Vector3(-0.84f, 1.45f, 0f), new Vector3(0.08f, 1.15f, 0.82f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_SideR", hood, new Vector3(0.84f, 1.45f, 0f), new Vector3(0.08f, 1.15f, 0.82f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Canopy", hood, new Vector3(0f, 2.18f, 0.02f), new Vector3(1.78f, 0.34f, 0.86f), matWhiteBox));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Lamp", hood, new Vector3(0f, 1.98f, 0f), new Vector3(1.56f, 0.04f, 0.14f), matLedTroffer));
+            var sash = TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Hood_Sash", hood, new Vector3(0f, 1.62f, 0.40f), new Vector3(1.60f, 0.58f, 0.016f), matWindowGlass));
+            sash.transform.localRotation = Quaternion.Euler(5f, 0f, 0f);
+            CreateWorldText(hood, "Hood_Label", "CLASS II BIOSAFETY HOOD\nAIRFLOW 0.45 m/s • HEPA OK", new Vector3(0.45f, 2.18f, 0.46f), Quaternion.Euler(0f, 180f, 0f), 0.008f, new Color(0.22f, 0.78f, 0.98f));
+            TheDilutionSceneBuilder.CreatePharmaBottle(hood, "HoodFlask_1", new Vector3(-0.45f, 0.90f, -0.05f), 0.11f, 0.22f, matClearBottle, matCapTeal);
+            TheDilutionSceneBuilder.CreatePharmaBottle(hood, "HoodFlask_2", new Vector3(-0.26f, 0.90f, -0.08f), 0.09f, 0.18f, matAmberBottle, matCapWhite);
+            TheDilutionSceneBuilder.CreatePharmaBottle(hood, "HoodFlask_3", new Vector3(0.36f, 0.90f, -0.04f), 0.10f, 0.20f, matClearBottle, matCapBlue);
+
+            // 3. LEFT WALL BACK: Pharmaceutical Cold-Chain Refrigerator (X = -6.12, Z = +2.35)
+            var fridge = new GameObject("PharmaColdRefrigerator").transform;
+            fridge.SetParent(propsRoot, false);
+            fridge.localPosition = new Vector3(-6.12f, 0f, 2.35f);
+            fridge.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Fridge_Body", fridge, new Vector3(0f, 1.04f, 0f), new Vector3(0.98f, 2.08f, 0.80f), matWallPanel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Fridge_Header", fridge, new Vector3(0f, 1.92f, 0.405f), new Vector3(0.92f, 0.24f, 0.03f), matBezel));
+            CreateWorldText(fridge, "Fridge_Temp", "PHARMA FRIDGE  4.0°C OK", new Vector3(0f, 1.92f, 0.428f), Quaternion.Euler(0f, 180f, 0f), 0.009f, new Color(0.14f, 0.90f, 0.85f));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Fridge_DoorGlass", fridge, new Vector3(0f, 0.98f, 0.405f), new Vector3(0.82f, 1.48f, 0.02f), matWindowGlass));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Fridge_Handle", fridge, new Vector3(0.36f, 1.12f, 0.43f), new Vector3(0.03f, 0.42f, 0.04f), matChrome));
+            for (int s = 0; s < 4; s++)
+            {
+                float sy = 0.42f + s * 0.36f;
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"Fridge_Shelf_{s}", fridge, new Vector3(0f, sy, 0.02f), new Vector3(0.80f, 0.02f, 0.62f), matStainless));
+                for (int b = 0; b < 4; b++)
+                    TheDilutionSceneBuilder.CreatePharmaBottle(fridge, $"ColdVial_{s}_{b}", new Vector3(-0.26f + b * 0.17f, sy + 0.01f, 0.14f), 0.075f, 0.18f,
+                        ((s + b) % 2 == 0) ? matAmberBottle : matClearBottle, (b % 2 == 0) ? matCapTeal : matCapBlue);
+            }
+
+            // 4. LEFT WALL FRONT: Biohazard Waste, Yellow Sharps & Wall PPE Dispenser
+            var waste = new GameObject("BiohazardAndPPEStation").transform;
+            waste.SetParent(propsRoot, false);
+            waste.localPosition = new Vector3(-6.22f, 0f, -1.85f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("BiohazardBin", waste, new Vector3(0f, 0.34f, 0f), new Vector3(0.44f, 0.68f, 0.40f), matBioRed));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("BiohazardLid", waste, new Vector3(0f, 0.71f, 0f), new Vector3(0.46f, 0.06f, 0.42f), matDarkMetal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SharpsBin", waste, new Vector3(0.02f, 0.18f, -0.46f), new Vector3(0.24f, 0.36f, 0.24f), matSharpsYellow));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("SharpsLid", waste, new Vector3(0.02f, 0.38f, -0.46f), new Vector3(0.26f, 0.05f, 0.26f), matWhiteBox));
+
+            var ppe = new GameObject("PPEGloveDispenser").transform;
+            ppe.SetParent(propsRoot, false);
+            ppe.localPosition = new Vector3(-6.64f, 1.42f, -3.15f);
+            ppe.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("PPE_Plate", ppe, Vector3.zero, new Vector3(0.84f, 0.34f, 0.12f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GloveBox_S", ppe, new Vector3(-0.26f, 0f, 0.04f), new Vector3(0.22f, 0.24f, 0.14f), matCapTeal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GloveBox_M", ppe, new Vector3(0f, 0f, 0.04f), new Vector3(0.22f, 0.24f, 0.14f), matCapBlue));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("MaskBox", ppe, new Vector3(0.26f, 0f, 0.04f), new Vector3(0.22f, 0.24f, 0.14f), matWhiteBox));
+
+            // 5. RIGHT WALL: Clinical Analytical Bench (Centrifuge, Microscope, Balance, EHR Workstation & Stool)
+            var rightLab = new GameObject("ClinicalAnalyticalWorkbench").transform;
+            rightLab.SetParent(propsRoot, false);
+            rightLab.localPosition = new Vector3(6.10f, 0f, -0.35f);
+            rightLab.localRotation = Quaternion.Euler(0f, -90f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("RB_Top", rightLab, new Vector3(0f, 0.855f, 0f), new Vector3(2.85f, 0.05f, 0.88f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("RB_Shelf", rightLab, new Vector3(0f, 0.22f, 0f), new Vector3(2.70f, 0.03f, 0.78f), matStainlessDark));
+            Vector2[] rbLegs = { new Vector2(-1.34f, -0.36f), new Vector2(1.34f, -0.36f), new Vector2(-1.34f, 0.36f), new Vector2(1.34f, 0.36f) };
+            for (int i = 0; i < rbLegs.Length; i++)
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder($"RB_Leg_{i}", rightLab, new Vector3(rbLegs[i].x, 0.42f, rbLegs[i].y), new Vector3(0.052f, 0.42f, 0.052f), matStainlessDark));
+
+            // Centrifuge
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Centrifuge_Body", rightLab, new Vector3(-1.04f, 0.99f, 0.02f), new Vector3(0.38f, 0.22f, 0.42f), matWhiteBox));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Centrifuge_Lid", rightLab, new Vector3(-1.04f, 1.12f, 0.02f), new Vector3(0.36f, 0.05f, 0.38f), matCapTeal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Centrifuge_Disp", rightLab, new Vector3(-1.04f, 0.98f, 0.235f), new Vector3(0.18f, 0.07f, 0.02f), matBezel));
+
+            // Microscope
+            var micro = new GameObject("CompoundMicroscope").transform;
+            micro.SetParent(rightLab, false);
+            micro.localPosition = new Vector3(-0.46f, 0.88f, 0.04f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Micro_Base", micro, new Vector3(0f, 0.02f, 0f), new Vector3(0.20f, 0.04f, 0.26f), matWhiteBox));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Micro_Arm", micro, new Vector3(0f, 0.17f, -0.08f), new Vector3(0.05f, 0.30f, 0.06f), matWhiteBox));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Micro_Stage", micro, new Vector3(0f, 0.14f, 0.02f), new Vector3(0.14f, 0.015f, 0.14f), matDarkMetal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Micro_Lens", micro, new Vector3(0f, 0.22f, 0.02f), new Vector3(0.036f, 0.05f, 0.036f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Micro_EyeL", micro, new Vector3(-0.026f, 0.34f, 0.02f), new Vector3(0.03f, 0.06f, 0.03f), matDarkMetal)).transform.localRotation = Quaternion.Euler(32f, 0f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Micro_EyeR", micro, new Vector3(0.026f, 0.34f, 0.02f), new Vector3(0.03f, 0.06f, 0.03f), matDarkMetal)).transform.localRotation = Quaternion.Euler(32f, 0f, 0f);
+
+            // Analytical Balance
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Balance_Base", rightLab, new Vector3(0.05f, 0.915f, 0.02f), new Vector3(0.26f, 0.07f, 0.30f), matWhiteBox));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Balance_Shield", rightLab, new Vector3(0.05f, 1.08f, -0.01f), new Vector3(0.22f, 0.26f, 0.22f), matWindowGlass));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Balance_Pan", rightLab, new Vector3(0.05f, 0.96f, -0.01f), new Vector3(0.12f, 0.005f, 0.12f), matChrome));
+
+            // Pharmacy EHR Workstation + Stool
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("EHR_Monitor", rightLab, new Vector3(0.68f, 1.18f, -0.18f), new Vector3(0.56f, 0.34f, 0.025f), matBezel));
+            CreateWorldText(rightLab, "EHR_Text", "PHARMACY EHR QUEUE\nRX-402: CEFAZOLIN 1G\nRX-403: VANCOMYCIN\nSTATUS: VERIFIED OK", new Vector3(0.68f, 1.18f, -0.162f), Quaternion.Euler(0f, 180f, 0f), 0.008f, new Color(0.14f, 0.92f, 0.82f));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("EHR_Stand", rightLab, new Vector3(0.68f, 0.99f, -0.20f), new Vector3(0.05f, 0.22f, 0.05f), matDarkMetal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("EHR_Keyboard", rightLab, new Vector3(0.68f, 0.89f, 0.14f), new Vector3(0.42f, 0.018f, 0.14f), matBezel));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Stool_Seat", rightLab, new Vector3(0.68f, 0.58f, 0.68f), new Vector3(0.38f, 0.025f, 0.38f), matBenchMat));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Stool_Post", rightLab, new Vector3(0.68f, 0.30f, 0.68f), new Vector3(0.05f, 0.26f, 0.05f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Stool_Base", rightLab, new Vector3(0.68f, 0.04f, 0.68f), new Vector3(0.46f, 0.015f, 0.46f), matDarkMetal));
+
+            // 6. RIGHT WALL FRONT: 4-Tier Stainless Sterile Supply Rack (X = +6.18, Z = -3.45)
+            var rack = new GameObject("SterileSupplyRack").transform;
+            rack.SetParent(propsRoot, false);
+            rack.localPosition = new Vector3(6.18f, 0f, -3.45f);
+            rack.localRotation = Quaternion.Euler(0f, -90f, 0f);
+            Vector2[] rp = { new Vector2(-0.68f, -0.26f), new Vector2(0.68f, -0.26f), new Vector2(-0.68f, 0.26f), new Vector2(0.68f, 0.26f) };
+            for (int i = 0; i < rp.Length; i++)
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder($"RackPost_{i}", rack, new Vector3(rp[i].x, 0.99f, rp[i].y), new Vector3(0.036f, 0.99f, 0.036f), matChrome));
+            for (int tier = 0; tier < 4; tier++)
+            {
+                float ty = 0.28f + tier * 0.48f;
+                TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"RackTier_{tier}", rack, new Vector3(0f, ty, 0f), new Vector3(1.42f, 0.03f, 0.56f), matStainless));
+                if (tier == 0)
+                {
+                    TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("RackBinL", rack, new Vector3(-0.36f, ty + 0.155f, 0f), new Vector3(0.46f, 0.28f, 0.38f), matBin));
+                    TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("RackBinR", rack, new Vector3(0.36f, ty + 0.155f, 0f), new Vector3(0.46f, 0.28f, 0.38f), matBin));
+                }
+                else if (tier == 1)
+                {
+                    for (int k = 0; k < 5; k++)
+                        TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox($"IVPack_{k}", rack, new Vector3(-0.48f + k * 0.24f, ty + 0.135f, 0.04f), new Vector3(0.18f, 0.24f, 0.12f), matIvBag));
+                }
+                else
+                {
+                    for (int k = 0; k < 6; k++)
+                        TheDilutionSceneBuilder.CreatePharmaBottle(rack, $"RackReagent_{tier}_{k}", new Vector3(-0.52f + k * 0.21f, ty + 0.015f, 0.02f), 0.085f, 0.23f,
+                            ((tier + k) % 2 == 0) ? matAmberBottle : matClearBottle, (k % 2 == 0) ? matCapTeal : matCapWhite);
+                }
+            }
+
+            // 7. BACK-LEFT CORNER: Rolling Stainless Procedure Cart + Chrome IV Stand (tucked neatly clear of center!)
+            var cart = new GameObject("MedicalProcedureCart").transform;
+            cart.SetParent(propsRoot, false);
+            cart.localPosition = new Vector3(-4.35f, 0f, 2.15f);
+            cart.localRotation = Quaternion.Euler(0f, -20f, 0f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Cart_Top", cart, new Vector3(0f, 0.84f, 0f), new Vector3(0.72f, 0.03f, 0.46f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Cart_Mid", cart, new Vector3(0f, 0.46f, 0f), new Vector3(0.72f, 0.03f, 0.46f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Cart_Bot", cart, new Vector3(0f, 0.14f, 0f), new Vector3(0.72f, 0.03f, 0.46f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Cart_Tray", cart, new Vector3(-0.14f, 0.875f, 0f), new Vector3(0.30f, 0.04f, 0.22f), matWhiteBox));
+            TheDilutionSceneBuilder.CreatePharmaBottle(cart, "CartVial_1", new Vector3(0.14f, 0.855f, 0.06f), 0.065f, 0.15f, matClearBottle, matCapTeal);
+            TheDilutionSceneBuilder.CreatePharmaBottle(cart, "CartVial_2", new Vector3(0.24f, 0.855f, -0.05f), 0.06f, 0.14f, matAmberBottle, matCapBlue);
+
+            var iv = new GameObject("IVInfusionStand").transform;
+            iv.SetParent(propsRoot, false);
+            iv.localPosition = new Vector3(-3.45f, 0f, 2.35f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("IV_Base", iv, new Vector3(0f, 0.02f, 0f), new Vector3(0.48f, 0.018f, 0.48f), matStainlessDark));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("IV_Pole", iv, new Vector3(0f, 1.00f, 0f), new Vector3(0.032f, 0.99f, 0.032f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("IV_Bar", iv, new Vector3(0f, 1.98f, 0f), new Vector3(0.36f, 0.014f, 0.014f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("IV_BagL", iv, new Vector3(-0.15f, 1.84f, 0f), new Vector3(0.11f, 0.19f, 0.045f), matIvBag));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("IV_BagR", iv, new Vector3(0.15f, 1.84f, 0f), new Vector3(0.11f, 0.19f, 0.045f), matIvBag));
+
+            // 8. REAR WALL (Behind Player, Z = -6.70): Double Cleanroom Airlock Doors, Gowning Bench & Fire Extinguisher
+            var airlock = new GameObject("CleanroomAirlockEntry").transform;
+            airlock.SetParent(propsRoot, false);
+            airlock.localPosition = new Vector3(0f, 0f, -6.70f);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("DoorFrame", airlock, new Vector3(0f, 1.21f, 0f), new Vector3(2.28f, 2.42f, 0.08f), matMullion));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("DoorLeft", airlock, new Vector3(-0.54f, 1.15f, 0.03f), new Vector3(1.02f, 2.30f, 0.05f), matDoorMetal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("DoorRight", airlock, new Vector3(0.54f, 1.15f, 0.03f), new Vector3(1.02f, 2.30f, 0.05f), matDoorMetal));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("DoorGlassL", airlock, new Vector3(-0.54f, 1.50f, 0.035f), new Vector3(0.34f, 0.72f, 0.06f), matWindowGlass));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("DoorGlassR", airlock, new Vector3(0.54f, 1.50f, 0.035f), new Vector3(0.34f, 0.72f, 0.06f), matWindowGlass));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("PushBarL", airlock, new Vector3(-0.54f, 1.02f, 0.08f), new Vector3(0.76f, 0.04f, 0.06f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("PushBarR", airlock, new Vector3(0.54f, 1.02f, 0.08f), new Vector3(0.76f, 0.04f, 0.06f), matChrome));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("AirlockHeader", airlock, new Vector3(0f, 2.66f, 0.05f), new Vector3(1.52f, 0.28f, 0.03f), matBezel));
+            CreateWorldText(airlock, "AirlockText", "ISO-5 CLEANROOM AIRLOCK • POSITIVE PRESSURE +18 Pa", new Vector3(0f, 2.66f, 0.072f), Quaternion.Euler(0f, 180f, 0f), 0.008f, new Color(0.10f, 0.92f, 0.56f));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("GowningBench", airlock, new Vector3(-2.35f, 0.46f, 0.35f), new Vector3(1.45f, 0.06f, 0.42f), matStainless));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("FireExtinguisher", propsRoot, new Vector3(6.25f, 0.28f, -6.10f), new Vector3(0.17f, 0.26f, 0.17f), matBioRed));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("FireExtNozzle", propsRoot, new Vector3(6.25f, 0.58f, -6.10f), new Vector3(0.05f, 0.045f, 0.05f), matDarkMetal));
+        }
+
+        private const string DoctorPrefabPath = "Assets/BackRock Studios/LowPoly-Doctor/Prefab/Lowpoly_Doctor.prefab";
+        private const string DoctorAnimControllerPath = "Assets/BackRock Studios/LowPoly-Doctor/Animations/Doctor_AnimController.controller";
+        private const string DoctorTexturesFolder = "Assets/BackRock Studios/LowPoly-Doctor/Textures";
+
+        private static void ConvertDoctorMaterialsToUrp()
+        {
+            Shader urpLit = TheDilutionSceneBuilder.GetUrpLitShader();
+            if (urpLit == null) return;
+
+            var baseTex = AssetDatabase.LoadAssetAtPath<Texture2D>($"{DoctorTexturesFolder}/nf2_aiStandardSurface1_Base_Color.png");
+            var normalTex = AssetDatabase.LoadAssetAtPath<Texture2D>($"{DoctorTexturesFolder}/nf2_aiStandardSurface1_Normal_OpenGL.png");
+
+            string[] matFiles =
+            {
+                $"{DoctorTexturesFolder}/lambert2.mat",
+                $"{DoctorTexturesFolder}/nf2_aiStandardSurface1.mat",
+                $"{DoctorTexturesFolder}/lambert2Editable.mat"
+            };
+
+            foreach (string matPath in matFiles)
+            {
+                var mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+                if (mat == null) continue;
+
+                Color preservedColor = matPath.EndsWith("lambert2Editable.mat", StringComparison.OrdinalIgnoreCase)
+                    ? new Color(1f, 0.415f, 0f, 1f)
+                    : Color.white;
+
+                mat.shader = urpLit;
+                mat.SetColor("_BaseColor", preservedColor);
+                mat.SetColor("_Color", preservedColor);
+                mat.SetFloat("_Metallic", 0.0f);
+                mat.SetFloat("_Smoothness", 0.28f);
+
+                if (baseTex != null)
+                {
+                    mat.SetTexture("_BaseMap", baseTex);
+                    mat.SetTexture("_MainTex", baseTex);
+                }
+                if (normalTex != null)
+                {
+                    mat.SetTexture("_BumpMap", normalTex);
+                    mat.SetFloat("_BumpScale", 0.85f);
+                    mat.EnableKeyword("_NORMALMAP");
+                }
+                EditorUtility.SetDirty(mat);
+            }
+            AssetDatabase.SaveAssets();
+        }
+
+        private static VRClinicalAssistantController BuildClinicalAssistant(
+            VRJobAuthManager authManager,
+            AutonomousDilutionController dilutionCtrl,
+            TheDilutionMachineController machineCtrl)
+        {
+            var root = new GameObject("ClinicalAssistant_Doctor");
+            root.transform.position = new Vector3(2.52f, 0f, -0.58f);
+            root.transform.rotation = Quaternion.Euler(0f, -128f, 0f); // Faces directly toward operator & grand hospital workstation
+            var ctrl = root.AddComponent<VRClinicalAssistantController>();
+            ctrl.authManager = authManager;
+            ctrl.dilutionController = dilutionCtrl;
+            ctrl.machineController = machineCtrl;
+            ctrl.assistantDisplayName = "DR. ASSISTANT";
+
+            Material matBezel = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_MonitorBezel", new Color(0.08f, 0.11f, 0.15f), 0.35f, 0.45f);
+
+            // Clickable assistant collider
+            var bodyTrigger = TheDilutionSceneBuilder.CreateBox("AssistantClickBounds", root.transform, new Vector3(0f, 0.92f, 0f), new Vector3(0.62f, 1.85f, 0.50f), null);
+            var mr = bodyTrigger.GetComponent<Renderer>();
+            if (mr != null) UnityEngine.Object.DestroyImmediate(mr);
+            bodyTrigger.AddComponent<DigitalTwinInteractable>().actionId = "assistant_guide";
+
+            float boardY = 2.02f;
+            var doctorPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(DoctorPrefabPath);
+            if (doctorPrefab != null)
+            {
+                ConvertDoctorMaterialsToUrp();
+
+                var doctorInst = (GameObject)PrefabUtility.InstantiatePrefab(doctorPrefab, root.transform);
+                doctorInst.name = "Lowpoly_Doctor_Character";
+                doctorInst.transform.localPosition = Vector3.zero;
+                doctorInst.transform.localRotation = Quaternion.identity;
+                doctorInst.transform.localScale = Vector3.one;
+
+                // Measure true rendered bounds and normalize cleanly to 1.72m human stature on floor Y = 0
+                Bounds combinedBounds = default;
+                bool hasBounds = false;
+                var renderers = doctorInst.GetComponentsInChildren<Renderer>(true);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    var smr = renderers[i] as SkinnedMeshRenderer;
+                    if (smr != null) smr.updateWhenOffscreen = true;
+                    Bounds b = renderers[i].bounds;
+                    if (!hasBounds) { combinedBounds = b; hasBounds = true; }
+                    else { combinedBounds.Encapsulate(b); }
+                }
+
+                const float targetHeightMeters = 1.72f;
+                if (hasBounds && combinedBounds.size.y > 0.01f)
+                {
+                    float scaleFactor = targetHeightMeters / combinedBounds.size.y;
+                    doctorInst.transform.localScale = Vector3.one * scaleFactor;
+
+                    // Re-measure after scaling so feet rest flush on epoxy floor Y = 0.00m
+                    float minY = float.MaxValue;
+                    float maxY = float.MinValue;
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        Bounds b = renderers[i].bounds;
+                        if (b.min.y < minY) minY = b.min.y;
+                        if (b.max.y > maxY) maxY = b.max.y;
+                    }
+                    if (minY < float.MaxValue)
+                    {
+                        float floorOffset = -minY;
+                        doctorInst.transform.localPosition = new Vector3(0f, floorOffset, 0f);
+                        boardY = (maxY + floorOffset) + 0.24f;
+                    }
+                    Debug.Log($"[TheDilution VR] Lowpoly_Doctor scaled to {scaleFactor:F3}x (height={targetHeightMeters:F2}m, boardY={boardY:F2}m)");
+                }
+                else
+                {
+                    doctorInst.transform.localScale = Vector3.one * 0.30f;
+                    boardY = 1.98f;
+                }
+
+                // Wire BackRock Studios Doctor_AnimController (Blend Tree plays Idle at Speed = 0)
+                var anim = doctorInst.GetComponent<Animator>() ?? doctorInst.AddComponent<Animator>();
+                var animCtrl = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(DoctorAnimControllerPath);
+                if (animCtrl != null)
+                {
+                    anim.runtimeAnimatorController = animCtrl;
+                }
+                anim.applyRootMotion = false;
+                ctrl.characterAnimator = anim;
+            }
+            else
+            {
+                Debug.LogWarning($"[TheDilution VR] Doctor prefab not found at {DoctorPrefabPath}; falling back to procedural mannequin.");
+                BuildProceduralAssistantFallback(root.transform, ctrl, matBezel);
+                boardY = 1.98f;
+            }
+
+            // Floating Guidance Holo-Board above the Doctor (facing local +Z -> directly toward operator)
+            var board = new GameObject("AssistantGuidanceBoard").transform;
+            board.SetParent(root.transform, false);
+            board.localPosition = new Vector3(0f, boardY, 0.06f);
+            var boardBacking = TheDilutionSceneBuilder.CreateBox("BoardBacking", board, new Vector3(0f, 0f, -0.01f), new Vector3(0.88f, 0.28f, 0.015f), matBezel);
+            boardBacking.AddComponent<DigitalTwinInteractable>().actionId = "assistant_guide";
+            ctrl.headerText = CreateWorldText(board, "BoardHeader", "DR. ASSISTANT • CLINICAL GUIDE", new Vector3(0f, 0.075f, 0.005f), Quaternion.Euler(0f, 180f, 0f), 0.0085f, new Color(0.18f, 0.90f, 0.78f));
+            ctrl.bodyText = CreateWorldText(board, "BoardBody", "Welcome to The Dilution ISO-5 Lab!\nSign in with your Job ID first.", new Vector3(0f, -0.03f, 0.005f), Quaternion.Euler(0f, 180f, 0f), 0.0072f, Color.white);
+
+            return ctrl;
+        }
+
+        private static void BuildProceduralAssistantFallback(Transform root, VRClinicalAssistantController ctrl, Material matBezel)
+        {
+            Material matSkin = TheDilutionSceneBuilder.GetOrCreateMaterial("Asst_Skin", new Color(0.91f, 0.74f, 0.62f), 0.02f, 0.35f);
+            Material matHair = TheDilutionSceneBuilder.GetOrCreateMaterial("Asst_Dark", new Color(0.12f, 0.14f, 0.18f), 0.05f, 0.30f);
+            Material matCoat = TheDilutionSceneBuilder.GetOrCreateMaterial("Asst_LabCoat", new Color(0.97f, 0.98f, 0.99f), 0.02f, 0.40f);
+            Material matScrubs = TheDilutionSceneBuilder.GetOrCreateMaterial("Asst_ScrubsTeal", new Color(0.06f, 0.46f, 0.43f), 0.04f, 0.35f);
+            Material matCap = TheDilutionSceneBuilder.GetOrCreateMaterial("Asst_CapBlue", new Color(0.22f, 0.74f, 0.97f), 0.04f, 0.40f);
+
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Leg_L", root, new Vector3(-0.10f, 0.46f, 0f), new Vector3(0.115f, 0.39f, 0.115f), matScrubs));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Leg_R", root, new Vector3(0.10f, 0.46f, 0f), new Vector3(0.115f, 0.39f, 0.115f), matScrubs));
+
+            var upper = new GameObject("UpperBody").transform;
+            upper.SetParent(root, false);
+            upper.localPosition = new Vector3(0f, 0.85f, 0f);
+            ctrl.upperBody = upper;
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("CoatTorso", upper, new Vector3(0f, 0.32f, 0f), new Vector3(0.34f, 0.48f, 0.21f), matCoat));
+
+            var head = new GameObject("Head").transform;
+            head.SetParent(upper, false);
+            head.localPosition = new Vector3(0f, 0.58f, 0f);
+            ctrl.headTransform = head;
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateSphere("Skull", head, new Vector3(0f, 0.18f, 0f), 0.21f, matSkin));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Eye_L", head, new Vector3(-0.036f, 0.19f, 0.102f), new Vector3(0.018f, 0.014f, 0.012f), matHair));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Eye_R", head, new Vector3(0.036f, 0.19f, 0.102f), new Vector3(0.018f, 0.014f, 0.012f), matHair));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateSphere("SurgicalCap", head, new Vector3(0f, 0.23f, -0.01f), 0.215f, matCap));
+        }
+
+        private static VRRemoteControlController BuildVRWirelessRemote(
+            AutonomousDilutionController dilutionCtrl,
+            TheDilutionMachineController machineCtrl,
+            VRJobAuthManager authManager,
+            VRScaleSwitcher scaleSwitcher)
+        {
+            var root = new GameObject("TheDilution_WirelessRemote");
+            root.transform.position = new Vector3(1.62f, 0.90f, -1.24f);
+            root.transform.rotation = Quaternion.Euler(0f, 22f, 0f);
+            var ctrl = root.AddComponent<VRRemoteControlController>();
+            ctrl.dilutionController = dilutionCtrl;
+            ctrl.machineController = machineCtrl;
+            ctrl.authManager = authManager;
+            ctrl.scaleSwitcher = scaleSwitcher;
+            ctrl.benchPosition = new Vector3(1.62f, 0.90f, -1.24f);
+            ctrl.walkthroughPosition = new Vector3(2.25f, 0.90f, -1.68f);
+
+            Material matBody = TheDilutionSceneBuilder.GetOrCreateMaterial("Remote_Chassis", new Color(0.09f, 0.14f, 0.21f), 0.28f, 0.50f);
+            Material matTrim = TheDilutionSceneBuilder.GetOrCreateMaterial("Remote_Trim", new Color(0.06f, 0.65f, 0.91f), 0.35f, 0.60f);
+            Material matChrome = TheDilutionSceneBuilder.GetOrCreateMaterial("Lab_Chrome", new Color(0.84f, 0.88f, 0.92f), 0.90f, 0.82f);
+            Material matBase = TheDilutionSceneBuilder.GetOrCreateMaterial("Pharma_StainlessFrame", new Color(0.54f, 0.58f, 0.62f), 0.78f, 0.52f);
+            Material matStart = TheDilutionSceneBuilder.GetOrCreateEmissiveMaterial("Remote_BtnStart", new Color(0.06f, 0.76f, 0.48f));
+            matStart.SetColor("_EmissionColor", new Color(0.04f, 0.55f, 0.35f));
+            Material matPause = TheDilutionSceneBuilder.GetOrCreateEmissiveMaterial("Remote_BtnPause", new Color(0.95f, 0.62f, 0.06f));
+            matPause.SetColor("_EmissionColor", new Color(0.65f, 0.40f, 0.03f));
+            Material matReset = TheDilutionSceneBuilder.GetOrCreateEmissiveMaterial("Remote_BtnReset", new Color(0.04f, 0.52f, 0.80f));
+            matReset.SetColor("_EmissionColor", new Color(0.02f, 0.36f, 0.62f));
+            Material matStop = TheDilutionSceneBuilder.GetOrCreateEmissiveMaterial("Remote_BtnStop", new Color(0.86f, 0.14f, 0.14f));
+            matStop.SetColor("_EmissionColor", new Color(0.60f, 0.08f, 0.08f));
+
+            // Free-standing sleek chrome pedestal (always visible since remote sits cleanly beside the 2.64m island!)
+            var pedestal = new GameObject("RemotePedestal");
+            pedestal.transform.SetParent(root.transform, false);
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Ped_Base", pedestal.transform, new Vector3(0f, -0.88f, 0f), new Vector3(0.32f, 0.014f, 0.32f), matBase));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Ped_Pole", pedestal.transform, new Vector3(0f, -0.44f, 0f), new Vector3(0.048f, 0.44f, 0.048f), matChrome));
+            pedestal.SetActive(true);
+            ctrl.pedestalObject = null;
+
+            var tilt = new GameObject("RemoteTiltDeck").transform;
+            tilt.SetParent(root.transform, false);
+            tilt.localRotation = Quaternion.Euler(-24f, 0f, 0f); // Tilted cleanly toward player at -Z
+
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Chassis", tilt, new Vector3(0f, 0.016f, -0.025f), new Vector3(0.26f, 0.032f, 0.39f), matBody));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("Trim", tilt, new Vector3(0f, 0.005f, -0.025f), new Vector3(0.268f, 0.010f, 0.398f), matTrim));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateCylinder("Antenna", tilt, new Vector3(0.10f, 0.055f, 0.15f), new Vector3(0.01f, 0.045f, 0.01f), matChrome));
+
+            // OLED status text on upper face (rotated +90 on X so TextMesh faces +Y normal cleanly!)
+            ctrl.oledText = CreateWorldText(tilt, "RemoteOLED", "THE DILUTION REMOTE\nLOGIN REQ\nOP: LOCKED", new Vector3(0f, 0.035f, 0.102f), Quaternion.Euler(90f, 0f, 0f), 0.0046f, new Color(0.22f, 0.85f, 0.98f));
+
+            // 5 Physical Tactile Clickable Remote Buttons (Start, Pause, Home, E-Stop, Staff Ready Toggle)
+            ctrl.startButtonMesh = CreateRemoteKey(tilt, "Btn_Start", "START", new Vector3(-0.058f, 0.038f, 0.002f), new Vector3(0.105f, 0.022f, 0.064f), matStart, "remote_start");
+            ctrl.pauseButtonMesh = CreateRemoteKey(tilt, "Btn_Pause", "PAUSE", new Vector3(0.058f, 0.038f, 0.002f), new Vector3(0.105f, 0.022f, 0.064f), matPause, "remote_pause");
+            ctrl.resetButtonMesh = CreateRemoteKey(tilt, "Btn_Reset", "HOME", new Vector3(-0.058f, 0.038f, -0.078f), new Vector3(0.105f, 0.022f, 0.060f), matReset, "remote_reset");
+            ctrl.estopButtonMesh = CreateRemoteKey(tilt, "Btn_Stop", "STOP", new Vector3(0.058f, 0.038f, -0.078f), new Vector3(0.105f, 0.022f, 0.060f), matStop, "estop");
+            CreateRemoteKey(tilt, "Btn_StaffReady", "STAFF READY", new Vector3(0f, 0.038f, -0.158f), new Vector3(0.220f, 0.022f, 0.058f), matReset, "toggle_staff_ready");
+
+            return ctrl;
+        }
+
+        private static Transform CreateRemoteKey(Transform parent, string name, string label, Vector3 pos, Vector3 scale, Material mat, string actionId)
+        {
+            var pivot = new GameObject(name + "_Pivot").transform;
+            pivot.SetParent(parent, false);
+            pivot.localPosition = pos;
+            var go = TheDilutionSceneBuilder.CreateBox(name, pivot, Vector3.zero, scale, mat);
+            go.AddComponent<DigitalTwinInteractable>().actionId = actionId;
+            CreateWorldText(pivot, "Lbl", label, new Vector3(0f, scale.y * 0.54f, 0f), Quaternion.Euler(90f, 0f, 0f), 0.0052f, Color.white);
+            return pivot;
+        }
+
+        private static VRJobAuthManager BuildVRJobAuthTerminal(AutonomousDilutionController dilutionCtrl)
+        {
+            var root = new GameObject("VR_JobID_AuthTerminal");
+            var auth = root.AddComponent<VRJobAuthManager>();
+            auth.terminalRoot = root.transform;
+            auth.dilutionController = dilutionCtrl;
+
+            Material matPanel = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_Panel", new Color(0.05f, 0.09f, 0.16f), 0.20f, 0.45f);
+            Material matBorder = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_Border", new Color(0.08f, 0.72f, 0.88f), 0.35f, 0.65f);
+            Material matKey = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_Key", new Color(0.11f, 0.19f, 0.30f), 0.15f, 0.50f);
+            Material matTeal = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_KeyTeal", new Color(0.06f, 0.58f, 0.54f), 0.15f, 0.55f);
+            Material matGreen = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_KeyGreen", new Color(0.06f, 0.68f, 0.42f), 0.15f, 0.55f);
+            Material matRed = TheDilutionSceneBuilder.GetOrCreateMaterial("Auth_KeyRed", new Color(0.76f, 0.16f, 0.18f), 0.15f, 0.55f);
+
+            // Terminal Backdrop (faces -Z straight toward operator at Z = -1.18m!)
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TerminalFrame", root.transform, new Vector3(0f, 0f, 0.012f), new Vector3(0.76f, 0.72f, 0.018f), matBorder));
+            TheDilutionSceneBuilder.DestroyCollider(TheDilutionSceneBuilder.CreateBox("TerminalBody", root.transform, Vector3.zero, new Vector3(0.73f, 0.69f, 0.022f), matPanel));
+
+            auth.modeHeaderText = CreateWorldText(root.transform, "HeaderText", "VR CLEANROOM JOB ID LOGIN", new Vector3(0f, 0.295f, -0.016f), Quaternion.identity, 0.0075f, new Color(0.22f, 0.86f, 0.98f));
+
+            // --- Keypad / Login & Register View ---
+            var keypadRoot = new GameObject("AuthKeypadView");
+            keypadRoot.transform.SetParent(root.transform, false);
+            auth.keypadContainer = keypadRoot;
+
+            auth.jobIdDisplayText = CreateWorldText(keypadRoot.transform, "JobIdText", "JOB ID : PHARM-001 ◄", new Vector3(-0.04f, 0.225f, -0.016f), Quaternion.identity, 0.0068f, Color.white);
+            auth.pinDisplayText = CreateWorldText(keypadRoot.transform, "PinText", "PIN    : ----", new Vector3(-0.04f, 0.175f, -0.016f), Quaternion.identity, 0.0068f, new Color(0.85f, 0.92f, 0.98f));
+            auth.statusFeedbackText = CreateWorldText(keypadRoot.transform, "FeedbackText", "Select prefix/digits or tap DEMO LOGIN", new Vector3(0f, 0.125f, -0.016f), Quaternion.identity, 0.0056f, new Color(0.58f, 0.84f, 0.98f));
+
+            // Row 1: Login | Register | Demo Shortcut
+            CreateAuthKey(keypadRoot.transform, "Key_Login", "LOGIN", new Vector3(-0.22f, 0.06f, -0.02f), new Vector3(0.19f, 0.055f, 0.02f), matTeal, "auth:mode_login");
+            CreateAuthKey(keypadRoot.transform, "Key_Reg", "REGISTER", new Vector3(0.0f, 0.06f, -0.02f), new Vector3(0.19f, 0.055f, 0.02f), matKey, "auth:mode_register");
+            CreateAuthKey(keypadRoot.transform, "Key_Demo", "DEMO LOGIN", new Vector3(0.22f, 0.06f, -0.02f), new Vector3(0.20f, 0.055f, 0.02f), matGreen, "auth:demo");
+
+            // Row 2: Job ID Role Prefixes
+            CreateAuthKey(keypadRoot.transform, "P_Pharm", "PHARM-", new Vector3(-0.24f, -0.01f, -0.02f), new Vector3(0.145f, 0.048f, 0.02f), matKey, "auth:prefix:PHARM-");
+            CreateAuthKey(keypadRoot.transform, "P_Dr", "DR-", new Vector3(-0.08f, -0.01f, -0.02f), new Vector3(0.145f, 0.048f, 0.02f), matKey, "auth:prefix:DR-");
+            CreateAuthKey(keypadRoot.transform, "P_Nurse", "NURSE-", new Vector3(0.08f, -0.01f, -0.02f), new Vector3(0.145f, 0.048f, 0.02f), matKey, "auth:prefix:NURSE-");
+            CreateAuthKey(keypadRoot.transform, "P_Tech", "TECH-", new Vector3(0.24f, -0.01f, -0.02f), new Vector3(0.145f, 0.048f, 0.02f), matKey, "auth:prefix:TECH-");
+
+            // Field Selectors on Left + 3x4 Numeric Keypad on Right
+            CreateAuthKey(keypadRoot.transform, "F_Id", "EDIT ID", new Vector3(-0.23f, -0.10f, -0.02f), new Vector3(0.18f, 0.065f, 0.02f), matTeal, "auth:field_id");
+            CreateAuthKey(keypadRoot.transform, "F_Pin", "EDIT PIN", new Vector3(-0.23f, -0.18f, -0.02f), new Vector3(0.18f, 0.065f, 0.02f), matTeal, "auth:field_pin");
+            CreateAuthKey(keypadRoot.transform, "F_Submit", "SUBMIT OK", new Vector3(-0.23f, -0.265f, -0.02f), new Vector3(0.18f, 0.072f, 0.02f), matGreen, "auth:submit");
+
+            string[,] pad = { { "1", "2", "3" }, { "4", "5", "6" }, { "7", "8", "9" }, { "CLR", "0", "OK" } };
+            for (int r = 0; r < 4; r++)
+            {
+                for (int c = 0; c < 3; c++)
+                {
+                    string lbl = pad[r, c];
+                    string act = lbl == "CLR" ? "auth:clear" : (lbl == "OK" ? "auth:submit" : $"auth:digit:{lbl}");
+                    Material km = lbl == "CLR" ? matRed : (lbl == "OK" ? matGreen : matKey);
+                    CreateAuthKey(keypadRoot.transform, $"Pad_{lbl}", lbl,
+                        new Vector3(-0.01f + c * 0.125f, -0.088f - r * 0.068f, -0.02f),
+                        new Vector3(0.112f, 0.056f, 0.02f), km, act);
+                }
+            }
+
+            // --- Active Operator Session View (Docked to side after login) ---
+            var sessionRoot = new GameObject("AuthActiveSessionView");
+            sessionRoot.transform.SetParent(root.transform, false);
+            auth.sessionContainer = sessionRoot;
+
+            auth.activeSessionText = CreateWorldText(sessionRoot.transform, "SessionText", "AUTHORIZED OPERATOR", new Vector3(0f, 0.08f, -0.018f), Quaternion.identity, 0.0085f, new Color(0.14f, 0.94f, 0.62f));
+            CreateAuthKey(sessionRoot.transform, "Btn_Logout", "SIGN OUT JOB ID", new Vector3(0f, -0.18f, -0.022f), new Vector3(0.36f, 0.085f, 0.025f), matRed, "auth:logout");
+            sessionRoot.SetActive(false);
+
+            return auth;
+        }
+
+        private static void CreateAuthKey(Transform parent, string name, string label, Vector3 pos, Vector3 scale, Material mat, string actionId)
+        {
+            var go = TheDilutionSceneBuilder.CreateBox(name, parent, pos, scale, mat);
+            go.AddComponent<DigitalTwinInteractable>().actionId = actionId;
+            // Parent text to parent directly (not scaled box) so font proportions stay crisp!
+            CreateWorldText(parent, name + "_Lbl", label, new Vector3(pos.x, pos.y, pos.z - scale.z * 0.65f), Quaternion.identity, 0.0056f, Color.white);
+        }
+
+        private static TextMesh CreateWorldText(Transform parent, string name, string text, Vector3 localPos, Quaternion localRot, float charScale, Color color)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = localRot;
+            go.transform.localScale = Vector3.one * charScale;
+            var tm = go.AddComponent<TextMesh>();
+            tm.text = text;
+            tm.fontSize = 36;
+            tm.anchor = TextAnchor.MiddleCenter;
+            tm.alignment = TextAlignment.Center;
+            tm.fontStyle = FontStyle.Bold;
+            tm.color = color;
+            return tm;
+        }
+
+        private static void BuildMetaQuestRig(
+            VRScaleSwitcher scaleSwitcher,
+            TheDilutionMachineController machineCtrl,
+            TowerLightController towerLightCtrl,
+            AutonomousDilutionController dilutionCtrl,
+            VRJobAuthManager authManager,
+            VRClinicalAssistantController assistantCtrl,
+            VRRemoteControlController remoteCtrl)
         {
             var rigRoot = new GameObject("XR_Origin_MetaQuest");
-            rigRoot.transform.position = new Vector3(0f, 0f, -1.18f);
+            rigRoot.transform.position = new Vector3(0f, 0f, -2.38f);
 
             var cameraOffset = new GameObject("CameraOffset").transform;
             cameraOffset.SetParent(rigRoot.transform, false);
@@ -334,6 +890,13 @@ namespace TheDilution.Editor
             rigCtrl.scaleSwitcher = scaleSwitcher;
             rigCtrl.machineController = machineCtrl;
             rigCtrl.towerLightController = towerLightCtrl;
+            rigCtrl.dilutionController = dilutionCtrl;
+            rigCtrl.authManager = authManager;
+            rigCtrl.clinicalAssistant = assistantCtrl;
+            rigCtrl.remoteControl = remoteCtrl;
+            rigCtrl.defaultRigPosition = new Vector3(0f, 0f, -2.38f);
+            rigCtrl.boundsX = new Vector2(-6.1f, 6.1f);
+            rigCtrl.boundsZ = new Vector2(-6.1f, 3.1f);
         }
 
         private static Transform CreateVRHandAnchor(Transform parent, string name, bool isRight, out LineRenderer laser)

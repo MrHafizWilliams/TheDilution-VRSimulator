@@ -33,6 +33,10 @@ namespace TheDilution.VR
         public VRScaleSwitcher scaleSwitcher;
         public TheDilutionMachineController machineController;
         public TowerLightController towerLightController;
+        public AutonomousDilutionController dilutionController;
+        public VRJobAuthManager authManager;
+        public VRClinicalAssistantController clinicalAssistant;
+        public VRRemoteControlController remoteControl;
 
         [Header("Locomotion & Comfort")]
         public float walkSpeed = 1.65f;
@@ -43,11 +47,11 @@ namespace TheDilution.VR
         public float desktopStandingEyeHeight = 1.55f;
 
         [Header("Cleanroom Walk Bounds (meters)")]
-        public Vector2 boundsX = new Vector2(-5.8f, 5.8f);
-        public Vector2 boundsZ = new Vector2(-5.8f, 2.2f);
+        public Vector2 boundsX = new Vector2(-6.1f, 6.1f);
+        public Vector2 boundsZ = new Vector2(-6.1f, 3.1f);
 
         [Header("Default Spawn Pose")]
-        public Vector3 defaultRigPosition = new Vector3(0f, 0f, -1.18f);
+        public Vector3 defaultRigPosition = new Vector3(0f, 0f, -2.38f);
         public float defaultRigYawDeg = 0f;
 
         [Header("Laser Interaction")]
@@ -59,6 +63,7 @@ namespace TheDilution.VR
         private bool _snapTurnReady = true;
         private bool _prevScaleBtn;
         private bool _prevResetBtn;
+        private bool _prevGripBtn;
         private bool _prevRightTrigger;
         private bool _prevLeftTrigger;
         private bool _xrDisplayActive;
@@ -183,6 +188,35 @@ namespace TheDilution.VR
                 ResetPosition();
             }
             _prevResetBtn = resetBtn;
+
+            // 6. Grip Button -> Wireless Remote START / PAUSE toggle (requires Job ID login)
+            bool gripBtn = ReadBool(_rightDevices, UnityEngine.XR.CommonUsages.gripButton) ||
+                           ReadBool(_leftDevices, UnityEngine.XR.CommonUsages.gripButton);
+            if (gripBtn && !_prevGripBtn)
+            {
+                TriggerRemoteStartPauseShortcut();
+            }
+            _prevGripBtn = gripBtn;
+        }
+
+        private void TriggerRemoteStartPauseShortcut()
+        {
+            if (authManager != null && !authManager.IsAuthenticated)
+            {
+                authManager.NotifyAuthRequired();
+                return;
+            }
+            if (dilutionController == null) return;
+            if (dilutionController.IsRunning)
+            {
+                remoteControl?.PulsePause();
+                dilutionController.RemotePause();
+            }
+            else
+            {
+                remoteControl?.PulseStart();
+                dilutionController.RemoteStartOrResume();
+            }
         }
 
         private void HandleDesktopFallbackControls()
@@ -199,8 +233,12 @@ namespace TheDilution.VR
             {
                 ResetPosition();
             }
+            if (kb.spaceKey.wasPressedThisFrame)
+            {
+                TriggerRemoteStartPauseShortcut();
+            }
 
-            // Allow WASD walking & Q/E height preview on PC even when headset isn't active
+            // Allow WASD walking, Q/E height & Mouse Click 3D interaction on PC without headset
             if (!_xrDisplayActive && vrCamera != null)
             {
                 Vector3 fwd = vrCamera.transform.forward;
@@ -230,16 +268,31 @@ namespace TheDilution.VR
                 if (kb.rightArrowKey.isPressed)
                     transform.Rotate(0f, 65f * Time.deltaTime, 0f, Space.World);
 
-                // Mouse right-drag look-around when previewing VR scene without headset
+                // Mouse right-drag look-around & left-click 3D interaction when previewing without headset
                 var mouse = Mouse.current;
-                if (mouse != null && mouse.rightButton.isPressed)
+                if (mouse != null)
                 {
-                    Vector2 delta = mouse.delta.ReadValue();
-                    transform.Rotate(0f, delta.x * 0.22f, 0f, Space.World);
-                    Vector3 e = vrCamera.transform.localEulerAngles;
-                    float pitch = e.x > 180f ? e.x - 360f : e.x;
-                    pitch = Mathf.Clamp(pitch - delta.y * 0.22f, -70f, 70f);
-                    vrCamera.transform.localEulerAngles = new Vector3(pitch, e.y, 0f);
+                    if (mouse.rightButton.isPressed)
+                    {
+                        Vector2 delta = mouse.delta.ReadValue();
+                        transform.Rotate(0f, delta.x * 0.22f, 0f, Space.World);
+                        Vector3 e = vrCamera.transform.localEulerAngles;
+                        float pitch = e.x > 180f ? e.x - 360f : e.x;
+                        pitch = Mathf.Clamp(pitch - delta.y * 0.22f, -70f, 70f);
+                        vrCamera.transform.localEulerAngles = new Vector3(pitch, e.y, 0f);
+                    }
+                    if (mouse.leftButton.wasPressedThisFrame)
+                    {
+                        Ray ray = vrCamera.ScreenPointToRay(mouse.position.ReadValue());
+                        if (Physics.Raycast(ray, out RaycastHit hit, 10f))
+                        {
+                            var interactable = hit.collider.GetComponentInParent<DigitalTwinInteractable>();
+                            if (interactable != null && !string.IsNullOrEmpty(interactable.actionId))
+                            {
+                                HandleVRInteraction(interactable.actionId);
+                            }
+                        }
+                    }
                 }
             }
 #endif
@@ -295,8 +348,42 @@ namespace TheDilution.VR
             if (string.IsNullOrEmpty(actionId))
                 return;
 
-            if (actionId == "estop")
+            // 1. Job ID Login / Register Terminal buttons are always clickable
+            if (authManager != null && authManager.HandleTerminalAction(actionId))
+                return;
+
+            // 2. Clinical Assistant guidance tips are always clickable
+            if (actionId == "assistant_guide")
             {
+                clinicalAssistant?.CycleTip();
+                return;
+            }
+
+            // 3. Require valid Job ID Login before operating The Dilution machine or remote!
+            if (authManager != null && !authManager.IsAuthenticated)
+            {
+                authManager.NotifyAuthRequired();
+                return;
+            }
+
+            if (actionId == "remote_start")
+            {
+                remoteControl?.PulseStart();
+                dilutionController?.RemoteStartOrResume();
+            }
+            else if (actionId == "remote_pause")
+            {
+                remoteControl?.PulsePause();
+                dilutionController?.RemotePause();
+            }
+            else if (actionId == "remote_reset")
+            {
+                remoteControl?.PulseReset();
+                dilutionController?.RemoteResetToStandby();
+            }
+            else if (actionId == "estop")
+            {
+                remoteControl?.PulseEstop();
                 if (machineController != null)
                 {
                     bool next = !machineController.IsEmergencyStopActive;
@@ -326,17 +413,26 @@ namespace TheDilution.VR
                     }
                 }
             }
-            else if (actionId.StartsWith("slot:") && machineController != null)
+            else if (actionId.StartsWith("retrieve_slot:") && dilutionController != null)
             {
-                if (int.TryParse(actionId.Substring("slot:".Length), out int slotId))
+                if (int.TryParse(actionId.Substring("retrieve_slot:".Length), out int slotId) && slotId >= 1 && slotId <= 4)
                 {
-                    // Toggle sample vial & LED preview in standalone VR inspection mode
-                    var slots = machineController.traySlots;
-                    if (slots != null && slotId >= 1 && slotId <= slots.Length && slots[slotId - 1] != null)
-                    {
-                        bool nextOcc = !slots[slotId - 1].occupied;
-                        machineController.UpdateSlot(slotId, nextOcc, nextOcc, nextOcc ? $"Sample Vial #{slotId}" : null);
-                    }
+                    dilutionController.RequestOnDemandPickup(slotId);
+                }
+            }
+            else if (actionId == "collect_hatch" && dilutionController != null)
+            {
+                dilutionController.CollectFromHatch();
+            }
+            else if (actionId == "toggle_staff_ready" && dilutionController != null)
+            {
+                dilutionController.ToggleStaffReady();
+            }
+            else if (actionId.StartsWith("slot:") && dilutionController != null)
+            {
+                if (int.TryParse(actionId.Substring("slot:".Length), out int slotId) && slotId >= 1 && slotId <= 4)
+                {
+                    dilutionController.RequestOnDemandPickup(slotId);
                 }
             }
             else if (actionId == "vr_scale_toggle")
@@ -350,10 +446,10 @@ namespace TheDilution.VR
             if (scaleSwitcher == null) return;
             scaleSwitcher.ToggleScaleMode();
 
-            // Adjust player distance gracefully when switching between 1:1 bench and 2.4x walkthrough
+            // Adjust player distance gracefully when switching between 1:1 grand hospital island and 1.55x walk-in scale
             if (scaleSwitcher.IsWalkthroughMode)
             {
-                transform.position = new Vector3(0f, 0f, -2.05f);
+                transform.position = new Vector3(0f, 0f, -3.25f);
             }
             else
             {
@@ -366,7 +462,7 @@ namespace TheDilution.VR
         public void ResetPosition()
         {
             bool large = scaleSwitcher != null && scaleSwitcher.IsWalkthroughMode;
-            transform.position = large ? new Vector3(0f, 0f, -2.05f) : defaultRigPosition;
+            transform.position = large ? new Vector3(0f, 0f, -3.25f) : defaultRigPosition;
             transform.rotation = Quaternion.Euler(0f, defaultRigYawDeg, 0f);
             _heightOffset = 0f;
             if (vrCamera != null && !_xrDisplayActive)
