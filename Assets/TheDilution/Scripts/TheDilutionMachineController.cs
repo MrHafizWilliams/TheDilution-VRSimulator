@@ -1,4 +1,5 @@
 using System;
+using TMPro;
 using UnityEngine;
 
 namespace TheDilution
@@ -52,6 +53,7 @@ namespace TheDilution
         public GameObject pourStreamObject;
         public Renderer pourStreamRenderer;
         public TextMesh scaleLcdText;
+        public TMP_Text scaleLcdTmp;
         public Transform labelApplicatorArm;
         public GameObject peelLabelObject;
 
@@ -73,10 +75,34 @@ namespace TheDilution
         [Header("HEPA Overhead Display & Workflow Floor Strips")]
         public TextMesh hepaStatusHeader;
         public TextMesh hepaStatusDetail;
+        public TMP_Text hepaStatusHeaderTmp;
+        public TMP_Text hepaStatusDetailTmp;
         public Renderer routeEmptyToDispense;
         public Renderer routeToStorage;
         public Renderer routeDirectHatch;
         public Renderer routeOnDemand;
+        public Renderer[] routeEmptySegments = new Renderer[0];
+        public Renderer[] routeStorageSegments = new Renderer[0];
+        public Renderer[] routeDirectSegments = new Renderer[0];
+        public Renderer[] routeOnDemandSegments = new Renderer[0];
+
+        [Header("Station Highlight Rings & Anchors (0=Center, 1..4=Stations)")]
+        public Renderer[] stationHighlightRings = new Renderer[5];
+        public Transform[] stationAnchors = new Transform[5];
+
+        [Header("Actuator & Hatch Motion Calibration")]
+        public float labelerRestLocalZ = 0.065f;
+        public float labelerStrokeMeters = 0.102f;
+        public float hatchDoorOpenYawDeg = -82f;
+        public float clampJawOpenX = 0.054f;
+        public float clampJawClosedX = 0.033f;
+
+        [Header("Spatial Audio Feedback (Optional)")]
+        public AudioSource machineAudioSource;
+        public AudioClip sfxPositiveChime;
+        public AudioClip sfxBatchComplete;
+        public AudioClip sfxAlertBeep;
+        public AudioClip sfxUiClick;
 
         [Header("Safety Controls (E-Stop & Interlock)")]
         public Transform eStopCapTransform;
@@ -117,6 +143,8 @@ namespace TheDilution
         private Color _bottleColor = new Color(0.22f, 0.74f, 0.97f, 0.85f);
         private bool _bottleLabeled;
         private int _emptyBottleCount = 24;
+        private int _highlightedStationIndex = -1;
+        private int _activeWorkflowStation = 0;
 
         private MaterialPropertyBlock _mpb;
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
@@ -158,8 +186,8 @@ namespace TheDilution
                 carouselTurret.localRotation = Quaternion.Euler(0f, _currentCarouselDeg, 0f);
             }
 
-            // 3. Clamping Nest Jaws (Grand 2.24m x 2.04m workstation, ArmScale = 1.90)
-            float jawX = _nestClamped ? 0.033f : 0.054f;
+            // 3. Clamping Nest Jaws
+            float jawX = _nestClamped ? clampJawClosedX : clampJawOpenX;
             if (clampJawLeft != null)
             {
                 Vector3 p = clampJawLeft.localPosition;
@@ -207,7 +235,7 @@ namespace TheDilution
             if (labelApplicatorArm != null)
             {
                 Vector3 lp = labelApplicatorArm.localPosition;
-                float targetZ = 0.065f + Mathf.Clamp01(_labelArmExtension) * 0.102f;
+                float targetZ = labelerRestLocalZ + Mathf.Clamp01(_labelArmExtension) * labelerStrokeMeters;
                 lp.z = Mathf.Lerp(lp.z, targetZ, 1f - Mathf.Exp(-14f * dt));
                 labelApplicatorArm.localPosition = lp;
             }
@@ -219,7 +247,7 @@ namespace TheDilution
             // 7. Station 04 Transparent Pickup Hatch hinged door animation
             if (hatchDoorPivot != null)
             {
-                float targetYaw = _hatchDoorOpen ? -82f : 0f;
+                float targetYaw = _hatchDoorOpen ? hatchDoorOpenYawDeg : 0f;
                 Quaternion targetQ = Quaternion.Euler(0f, targetYaw, 0f);
                 hatchDoorPivot.localRotation = Quaternion.Slerp(hatchDoorPivot.localRotation, targetQ, 1f - Mathf.Exp(-7f * dt));
             }
@@ -242,11 +270,89 @@ namespace TheDilution
                 ApplyColor(hatchKeypadRenderer, kc, kc * 0.9f);
             }
 
-            // 8. Workflow floor route strips glow
-            UpdateRouteHighlight(routeEmptyToDispense, _activeRoute == "EMPTY_TO_DISPENSE", new Color(0.13f, 0.83f, 0.93f));
-            UpdateRouteHighlight(routeToStorage,       _activeRoute == "TO_STORAGE",        new Color(0.96f, 0.62f, 0.05f));
-            UpdateRouteHighlight(routeDirectHatch,     _activeRoute == "DIRECT_HATCH",      new Color(0.06f, 0.73f, 0.51f));
-            UpdateRouteHighlight(routeOnDemand,        _activeRoute == "ON_DEMAND_PICKUP",  new Color(0.22f, 0.74f, 0.97f));
+            // 8. Workflow floor route strips glow (single & multi-segment curved cardinal paths)
+            UpdateRouteGroupHighlight(routeEmptyToDispense, routeEmptySegments, _activeRoute == "EMPTY_TO_DISPENSE", new Color(0.13f, 0.83f, 0.93f));
+            UpdateRouteGroupHighlight(routeToStorage,       routeStorageSegments, _activeRoute == "TO_STORAGE",        new Color(0.96f, 0.62f, 0.05f));
+            UpdateRouteGroupHighlight(routeDirectHatch,     routeDirectSegments,  _activeRoute == "DIRECT_HATCH",      new Color(0.06f, 0.73f, 0.51f));
+            UpdateRouteGroupHighlight(routeOnDemand,        routeOnDemandSegments,_activeRoute == "ON_DEMAND_PICKUP",  new Color(0.22f, 0.74f, 0.97f));
+
+            // 9. Station highlight rings (AI Doctor Guided Tour & active compounding focus)
+            UpdateStationHighlightRings();
+        }
+
+        private void UpdateRouteGroupHighlight(Renderer primary, Renderer[] segments, bool active, Color col)
+        {
+            UpdateRouteHighlight(primary, active, col);
+            if (segments == null) return;
+            for (int i = 0; i < segments.Length; i++)
+            {
+                UpdateRouteHighlight(segments[i], active, col);
+            }
+        }
+
+        private void UpdateStationHighlightRings()
+        {
+            if (stationHighlightRings == null) return;
+            int focusStation = _highlightedStationIndex >= 0 ? _highlightedStationIndex : _activeWorkflowStation;
+            for (int i = 0; i < stationHighlightRings.Length; i++)
+            {
+                var rend = stationHighlightRings[i];
+                if (rend == null) continue;
+                bool isTourFocus = (_highlightedStationIndex == i);
+                bool isWorkflowFocus = (_highlightedStationIndex < 0 && _activeWorkflowStation == i && i > 0);
+                if (isTourFocus)
+                {
+                    float pulse = 1.15f + 0.55f * Mathf.Sin(Time.time * 5.5f);
+                    Color c = new Color(0.10f, 0.88f, 0.96f, 0.95f);
+                    ApplyColor(rend, c, c * pulse);
+                }
+                else if (isWorkflowFocus)
+                {
+                    float pulse = 0.75f + 0.25f * Mathf.Sin(Time.time * 4.0f);
+                    Color c = new Color(0.06f, 0.76f, 0.68f, 0.85f);
+                    ApplyColor(rend, c, c * pulse);
+                }
+                else
+                {
+                    Color idleC = (i == 0) ? new Color(0.05f, 0.58f, 0.56f, 0.90f) : new Color(0.68f, 0.78f, 0.86f, 0.35f);
+                    Color idleE = (i == 0) ? new Color(0.03f, 0.34f, 0.34f) : Color.black;
+                    ApplyColor(rend, idleC, idleE);
+                }
+            }
+        }
+
+        public void SetGuidedTourHighlight(int stationIndex)
+        {
+            _highlightedStationIndex = stationIndex;
+        }
+
+        public void SetActiveWorkflowStation(int stationIndex)
+        {
+            _activeWorkflowStation = Mathf.Clamp(stationIndex, 0, 4);
+        }
+
+        public Vector3 GetStationWorldPosition(int stationIndex)
+        {
+            if (stationAnchors != null && stationIndex >= 0 && stationIndex < stationAnchors.Length && stationAnchors[stationIndex] != null)
+            {
+                return stationAnchors[stationIndex].position;
+            }
+            return transform.position + Vector3.up * 0.45f;
+        }
+
+        public void PlayMachineCue(string cueType)
+        {
+            if (machineAudioSource == null) return;
+            AudioClip clip = null;
+            float vol = 0.55f;
+            switch (cueType)
+            {
+                case "complete": clip = sfxBatchComplete ?? sfxPositiveChime; vol = 0.68f; break;
+                case "alert":    clip = sfxAlertBeep; vol = 0.72f; break;
+                case "click":    clip = sfxUiClick; vol = 0.42f; break;
+                default:         clip = sfxPositiveChime; vol = 0.50f; break;
+            }
+            if (clip != null) machineAudioSource.PlayOneShot(clip, vol);
         }
 
         private void UpdateRouteHighlight(Renderer rend, bool active, Color col)
@@ -259,12 +365,14 @@ namespace TheDilution
 
         public void SetEmergencyStop(bool active)
         {
+            bool changed = (_emergencyStopActive != active);
             _emergencyStopActive = active;
             if (active)
             {
                 _dispensingStream = false;
                 _orbitalMixing = false;
                 _labelingActive = false;
+                if (changed) PlayMachineCue("alert");
             }
         }
 
@@ -344,14 +452,19 @@ namespace TheDilution
 
         public void UpdateScaleLcd(float weightG, float targetG, string statusTag)
         {
-            if (scaleLcdText == null) return;
-            scaleLcdText.text = $"SCALE: {weightG:F2}g\nTGT {targetG:F1}g | {statusTag}";
+            string readout = $"SCALE: {weightG:F2}g\nTGT {targetG:F1}g | {statusTag}";
+            if (scaleLcdTmp != null) scaleLcdTmp.text = readout;
+            if (scaleLcdText != null) scaleLcdText.text = readout;
         }
 
         public void UpdateHepaBanner(string title, string detail)
         {
-            if (hepaStatusHeader != null) hepaStatusHeader.text = title ?? "WORKSTATION READY";
-            if (hepaStatusDetail != null) hepaStatusDetail.text = detail ?? "";
+            string h = title ?? "WORKSTATION READY";
+            string d = detail ?? "";
+            if (hepaStatusHeaderTmp != null) hepaStatusHeaderTmp.text = h;
+            if (hepaStatusDetailTmp != null) hepaStatusDetailTmp.text = d;
+            if (hepaStatusHeader != null) hepaStatusHeader.text = h;
+            if (hepaStatusDetail != null) hepaStatusDetail.text = d;
         }
 
         private void ApplyBottleState()

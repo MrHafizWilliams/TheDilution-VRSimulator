@@ -711,7 +711,7 @@ namespace TheDilution.Editor
             CreateStationHeaderSign(encRoot, "Sign_04", "station_sign_04.png", new Vector3(xR - 0.04f, 1.04f, -0.46f), Quaternion.Euler(0f, 90f, 0f));
         }
 
-        private static GameObject CreateDosingBottle(
+        internal static GameObject CreateDosingBottle(
             Transform parent, string name, Vector3 localPos,
             Material glassMat, Material capMat, Material fluidMat, Material barcodeMat, bool applyArmScale,
             out Transform fluidTransform, out Renderer fluidRenderer, out GameObject labelObj)
@@ -746,7 +746,7 @@ namespace TheDilution.Editor
             return g;
         }
 
-        private static Renderer CreateFloorRouteStrip(Transform parent, string name, Vector3 pos, Vector3 scale, float yawDeg, Color col)
+        internal static Renderer CreateFloorRouteStrip(Transform parent, string name, Vector3 pos, Vector3 scale, float yawDeg, Color col)
         {
             Material m = GetOrCreateEmissiveMaterial("WS_" + name, col);
             var go = DestroyCollider(CreateBox(name, parent, pos, scale, m));
@@ -754,7 +754,7 @@ namespace TheDilution.Editor
             return go.GetComponent<Renderer>();
         }
 
-        private static void CreateStationHeaderSign(Transform parent, string name, string pngFileName, Vector3 pos, Quaternion rot)
+        internal static void CreateStationHeaderSign(Transform parent, string name, string pngFileName, Vector3 pos, Quaternion rot)
         {
             var g = new GameObject(name).transform;
             g.SetParent(parent, false);
@@ -765,7 +765,7 @@ namespace TheDilution.Editor
             CreateEnvQuad(g, "Face", pngFileName, new Vector3(0f, 0f, -0.001f), Quaternion.identity, new Vector2(0.48f, 0.120f), 0.14f);
         }
 
-        private static TextMesh CreateWorldText(Transform parent, string name, string text, Vector3 localPos, Quaternion localRot, float scale, Color color)
+        internal static TextMesh CreateWorldText(Transform parent, string name, string text, Vector3 localPos, Quaternion localRot, float scale, Color color)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -786,7 +786,7 @@ namespace TheDilution.Editor
         // =====================================================================
         // 3. Upright Controllable Industrial Red/Amber/Green Tower Light
         // =====================================================================
-        private static TowerLightController BuildUprightTowerLight(Transform parent)
+        internal static TowerLightController BuildUprightTowerLight(Transform parent)
         {
             var root = new GameObject("TowerLight_Upright").transform;
             root.SetParent(parent, false);
@@ -826,15 +826,24 @@ namespace TheDilution.Editor
         // =====================================================================
         // 4. Official Elephant Robotics myCobot 280 Pi + Adaptive Gripper (Center Pedestal)
         // =====================================================================
-        private static MyCobot280PiController BuildMyCobot280Pi(Transform parent, TheDilutionMachineController machineCtrl)
+        internal static MyCobot280PiController BuildMyCobot280Pi(Transform parent, TheDilutionMachineController machineCtrl)
+        {
+            return BuildMyCobot280PiConfigured(parent, machineCtrl, ArmScale, PedestalTopY, 30f, false);
+        }
+
+        internal static MyCobot280PiController BuildMyCobot280PiConfigured(
+            Transform parent,
+            TheDilutionMachineController machineCtrl,
+            float armScale,
+            float pedestalTopY,
+            float rootYawDeg,
+            bool invertCarriedBottleY)
         {
             var robotRoot = new GameObject("myCobot_280_Pi").transform;
             robotRoot.SetParent(parent, false);
-            // Mounted centrally on spacious white pedestal (pedestal top Y = 0.160m -> scaled G_base bottom -0.0435m -> root Y = 0.2035m)
-            // localRotation Euler(0, 30, 0) + ArmScale = 1.45 gives exact 0.2mm URDF IK alignment across all 4 corner stations!
-            robotRoot.localPosition = new Vector3(0f, PedestalTopY + 0.030f * ArmScale, 0f);
-            robotRoot.localRotation = Quaternion.Euler(0f, 30f, 0f);
-            robotRoot.localScale = Vector3.one * ArmScale;
+            robotRoot.localPosition = new Vector3(0f, pedestalTopY + 0.030f * armScale, 0f);
+            robotRoot.localRotation = Quaternion.Euler(0f, rootYawDeg, 0f);
+            robotRoot.localScale = Vector3.one * armScale;
 
             var ctrl = robotRoot.gameObject.AddComponent<MyCobot280PiController>();
             Quaternion meshAlign = Quaternion.identity;
@@ -899,9 +908,13 @@ namespace TheDilution.Editor
             Material matVialFluid = GetOrCreateEmissiveMaterial("WS_VialFluid", new Color(0.14f, 0.74f, 0.96f));
             Material matBarcode = GetOrCreateBarcodeMaterial();
 
-            // Carried bottle is under robotRoot (already scaled by ArmScale = 1.45), so applyArmScale = false!
+            // Carried bottle is under robotRoot (already scaled by armScale), so applyArmScale = false!
             var carriedVial = CreateDosingBottle(tcp, "CarriedDosingBottle", Vector3.zero, matVialGlass, matVialCap, matVialFluid, matBarcode, false,
                 out var cLiqT, out var cLiqR, out var cLbl);
+            if (invertCarriedBottleY)
+            {
+                carriedVial.transform.localRotation = Quaternion.Euler(0f, 0f, 180f);
+            }
             carriedVial.SetActive(false);
             ctrl.carriedVialObject = carriedVial;
             if (machineCtrl != null)
@@ -942,7 +955,7 @@ namespace TheDilution.Editor
                 }
                 if (hasBaseBounds)
                 {
-                    float deltaY = PedestalTopY - baseBounds.min.y;
+                    float deltaY = pedestalTopY - baseBounds.min.y;
                     robotRoot.localPosition += new Vector3(0f, deltaY, 0f);
                 }
             }
@@ -969,7 +982,7 @@ namespace TheDilution.Editor
             return orbit;
         }
 
-        private static Material GetOrCreateBarcodeMaterial()
+        internal static Material GetOrCreateBarcodeMaterial()
         {
             const string texAssetPath = GeneratedTexturesFolder + "/sterile_barcode_label.png";
             if (!File.Exists(texAssetPath))

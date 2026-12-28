@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TMPro;
 using UnityEngine;
 
 namespace TheDilution.VR
@@ -46,6 +47,11 @@ namespace TheDilution.VR
         public TextMesh pinDisplayText;
         public TextMesh statusFeedbackText;
         public TextMesh activeSessionText;
+        public TMP_Text modeHeaderTmp;
+        public TMP_Text jobIdDisplayTmp;
+        public TMP_Text pinDisplayTmp;
+        public TMP_Text statusFeedbackTmp;
+        public TMP_Text activeSessionTmp;
 
         [Header("Linked Controllers")]
         public AutonomousDilutionController dilutionController;
@@ -292,38 +298,39 @@ namespace TheDilution.VR
 
         private void RefreshTerminalDisplay()
         {
-            if (modeHeaderText != null)
-            {
-                modeHeaderText.text = IsAuthenticated
-                    ? "ISO-5 OPERATOR SESSION ACTIVE"
-                    : (IsRegisterMode ? "REGISTER NEW CLINICAL JOB ID" : "VR CLEANROOM JOB ID LOGIN");
-            }
+            string headerStr = IsAuthenticated
+                ? "ISO-5 OPERATOR SESSION ACTIVE"
+                : (IsRegisterMode ? "REGISTER NEW CLINICAL JOB ID" : "VR CLEANROOM JOB ID LOGIN");
+            if (modeHeaderTmp != null) modeHeaderTmp.text = headerStr;
+            if (modeHeaderText != null) modeHeaderText.text = headerStr;
 
-            if (jobIdDisplayText != null)
-            {
-                string marker = !_editingPin ? " ◄" : "";
-                jobIdDisplayText.text = $"JOB ID : {_prefix}{_jobDigits}{marker}";
-            }
+            string idMarker = !_editingPin ? " ◄" : "";
+            string idStr = $"JOB ID : {_prefix}{_jobDigits}{idMarker}";
+            if (jobIdDisplayTmp != null) jobIdDisplayTmp.text = idStr;
+            if (jobIdDisplayText != null) jobIdDisplayText.text = idStr;
 
-            if (pinDisplayText != null)
-            {
-                string masked = _pinBuffer.Length > 0 ? new string('*', _pinBuffer.Length) : "----";
-                string marker = _editingPin ? " ◄" : "";
-                pinDisplayText.text = $"PIN    : {masked}{marker}";
-            }
+            string masked = _pinBuffer.Length > 0 ? new string('*', _pinBuffer.Length) : "----";
+            string pinMarker = _editingPin ? " ◄" : "";
+            string pinStr = $"PIN    : {masked}{pinMarker}";
+            if (pinDisplayTmp != null) pinDisplayTmp.text = pinStr;
+            if (pinDisplayText != null) pinDisplayText.text = pinStr;
 
+            if (statusFeedbackTmp != null)
+            {
+                statusFeedbackTmp.text = _feedback;
+                statusFeedbackTmp.color = _feedbackColor;
+            }
             if (statusFeedbackText != null)
             {
                 statusFeedbackText.text = _feedback;
                 statusFeedbackText.color = _feedbackColor;
             }
 
-            if (activeSessionText != null)
-            {
-                activeSessionText.text = IsAuthenticated
-                    ? $"AUTHORIZED OPERATOR\nJOB ID : {CurrentJobId}\nROLE   : {CurrentRole}\nSTATUS : CLEANROOM UNLOCKED"
-                    : "LOCKED";
-            }
+            string sessStr = IsAuthenticated
+                ? $"AUTHORIZED OPERATOR\nJOB ID : {CurrentJobId}\nROLE   : {CurrentRole}\nSTATUS : CLEANROOM UNLOCKED"
+                : "LOCKED";
+            if (activeSessionTmp != null) activeSessionTmp.text = sessStr;
+            if (activeSessionText != null) activeSessionText.text = sessStr;
         }
 
         private void LoadDatabase()

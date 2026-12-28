@@ -28,6 +28,7 @@ namespace TheDilution.VR
         public Transform rightHandAnchor;
         public LineRenderer rightLaser;
         public LineRenderer leftLaser;
+        public VRFirstPersonBodyController fullBodyAvatar;
 
         [Header("Scene Integrations")]
         public VRScaleSwitcher scaleSwitcher;
@@ -117,9 +118,14 @@ namespace TheDilution.VR
             {
                 // When testing in Unity Editor without a headset plugged in, elevate CameraOffset to standing eye height (1.55m)
                 float baseY = _xrDisplayActive ? 0f : desktopStandingEyeHeight;
+                float crouchDrop = fullBodyAvatar != null ? fullBodyAvatar.CurrentCrouchOffset : 0f;
                 Vector3 lp = cameraOffset.localPosition;
-                lp.y = baseY + _heightOffset;
+                lp.y = Mathf.Max(0.45f, baseY + _heightOffset + crouchDrop);
                 cameraOffset.localPosition = lp;
+            }
+            if (fullBodyAvatar != null)
+            {
+                fullBodyAvatar.isXrActive = _xrDisplayActive;
             }
         }
 
@@ -197,6 +203,18 @@ namespace TheDilution.VR
                 TriggerRemoteStartPauseShortcut();
             }
             _prevGripBtn = gripBtn;
+
+            // 7. Feed Full-Body VR Avatar finger curl & controllable Left/Right Leg triggers (L3 / R3 / Crouch)!
+            if (fullBodyAvatar != null && _xrDisplayActive)
+            {
+                fullBodyAvatar.leftTrigger01  = ReadFloat(_leftDevices,  UnityEngine.XR.CommonUsages.trigger);
+                fullBodyAvatar.rightTrigger01 = ReadFloat(_rightDevices, UnityEngine.XR.CommonUsages.trigger);
+                fullBodyAvatar.leftGrip01     = ReadFloat(_leftDevices,  UnityEngine.XR.CommonUsages.grip);
+                fullBodyAvatar.rightGrip01    = ReadFloat(_rightDevices, UnityEngine.XR.CommonUsages.grip);
+                fullBodyAvatar.manualLeftLegRaise  = ReadBool(_leftDevices,  UnityEngine.XR.CommonUsages.primary2DAxisClick);
+                fullBodyAvatar.manualRightLegRaise = ReadBool(_rightDevices, UnityEngine.XR.CommonUsages.primary2DAxisClick);
+                fullBodyAvatar.isCrouching = _heightOffset < -0.18f;
+            }
         }
 
         private void TriggerRemoteStartPauseShortcut()
@@ -258,9 +276,23 @@ namespace TheDilution.VR
                     MoveClamped(move.normalized * (walkSpeed * Time.deltaTime));
                 }
 
-                if (kb.eKey.isPressed)
+                // Full-Body First-Person PC Limb Controls:
+                //   Q / E = Raise & Reach Left / Right Arms | F = Toggle Hand Fist/Point
+                //   Z / X = Step & Lift Left / Right Legs   | C = Toggle Knee-Bend Crouch
+                //   T / G = Adjust Eye Height Up / Down
+                if (fullBodyAvatar != null)
+                {
+                    fullBodyAvatar.manualLeftArmRaise  = kb.qKey.isPressed;
+                    fullBodyAvatar.manualRightArmRaise = kb.eKey.isPressed;
+                    fullBodyAvatar.manualLeftLegRaise  = kb.zKey.isPressed;
+                    fullBodyAvatar.manualRightLegRaise = kb.xKey.isPressed;
+                    if (kb.cKey.wasPressedThisFrame) fullBodyAvatar.isCrouching = !fullBodyAvatar.isCrouching;
+                    if (kb.fKey.wasPressedThisFrame) fullBodyAvatar.desktopFistPose = !fullBodyAvatar.desktopFistPose;
+                }
+
+                if (kb.tKey.isPressed || kb.pageUpKey.isPressed)
                     _heightOffset = Mathf.Clamp(_heightOffset + heightAdjustSpeed * Time.deltaTime, minHeightOffset, maxHeightOffset);
-                if (kb.qKey.isPressed)
+                if (kb.gKey.isPressed || kb.pageDownKey.isPressed)
                     _heightOffset = Mathf.Clamp(_heightOffset - heightAdjustSpeed * Time.deltaTime, minHeightOffset, maxHeightOffset);
 
                 if (kb.leftArrowKey.isPressed)
@@ -268,7 +300,7 @@ namespace TheDilution.VR
                 if (kb.rightArrowKey.isPressed)
                     transform.Rotate(0f, 65f * Time.deltaTime, 0f, Space.World);
 
-                // Mouse right-drag look-around & left-click 3D interaction when previewing without headset
+                // Mouse right-drag look-around (look down to -85° to see full torso & controllable legs!) & left-click reach!
                 var mouse = Mouse.current;
                 if (mouse != null)
                 {
@@ -278,7 +310,7 @@ namespace TheDilution.VR
                         transform.Rotate(0f, delta.x * 0.22f, 0f, Space.World);
                         Vector3 e = vrCamera.transform.localEulerAngles;
                         float pitch = e.x > 180f ? e.x - 360f : e.x;
-                        pitch = Mathf.Clamp(pitch - delta.y * 0.22f, -70f, 70f);
+                        pitch = Mathf.Clamp(pitch - delta.y * 0.22f, -85f, 80f);
                         vrCamera.transform.localEulerAngles = new Vector3(pitch, e.y, 0f);
                     }
                     if (mouse.leftButton.wasPressedThisFrame)
@@ -286,6 +318,7 @@ namespace TheDilution.VR
                         Ray ray = vrCamera.ScreenPointToRay(mouse.position.ReadValue());
                         if (Physics.Raycast(ray, out RaycastHit hit, 10f))
                         {
+                            fullBodyAvatar?.TriggerDesktopRightHandReach(hit.point);
                             var interactable = hit.collider.GetComponentInParent<DigitalTwinInteractable>();
                             if (interactable != null && !string.IsNullOrEmpty(interactable.actionId))
                             {
@@ -350,12 +383,14 @@ namespace TheDilution.VR
 
             // 1. Job ID Login / Register Terminal buttons are always clickable
             if (authManager != null && authManager.HandleTerminalAction(actionId))
-                return;
-
-            // 2. Clinical Assistant guidance tips are always clickable
-            if (actionId == "assistant_guide")
             {
-                clinicalAssistant?.CycleTip();
+                machineController?.PlayMachineCue("click");
+                return;
+            }
+
+            // 2. AI Clinical Assistant Holo-Console buttons are always clickable
+            if (clinicalAssistant != null && clinicalAssistant.HandleAssistantAction(actionId))
+            {
                 return;
             }
 
@@ -465,6 +500,11 @@ namespace TheDilution.VR
             transform.position = large ? new Vector3(0f, 0f, -3.25f) : defaultRigPosition;
             transform.rotation = Quaternion.Euler(0f, defaultRigYawDeg, 0f);
             _heightOffset = 0f;
+            if (fullBodyAvatar != null)
+            {
+                fullBodyAvatar.isCrouching = false;
+                fullBodyAvatar.SnapFeetToStandingPose();
+            }
             if (vrCamera != null && !_xrDisplayActive)
             {
                 vrCamera.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
@@ -504,6 +544,16 @@ namespace TheDilution.VR
                     return true;
             }
             return false;
+        }
+
+        private static float ReadFloat(List<UnityEngine.XR.InputDevice> devices, InputFeatureUsage<float> usage)
+        {
+            for (int i = 0; i < devices.Count; i++)
+            {
+                if (devices[i].TryGetFeatureValue(usage, out float val) && val > 0.001f)
+                    return val;
+            }
+            return 0f;
         }
     }
 }

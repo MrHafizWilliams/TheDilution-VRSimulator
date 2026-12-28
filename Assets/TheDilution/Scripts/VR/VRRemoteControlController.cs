@@ -1,3 +1,4 @@
+using TMPro;
 using UnityEngine;
 
 namespace TheDilution.VR
@@ -22,6 +23,7 @@ namespace TheDilution.VR
         public Transform resetButtonMesh;
         public Transform estopButtonMesh;
         public TextMesh oledText;
+        public TMP_Text oledTmp;
 
         [Header("Docking Positions")]
         public Vector3 benchPosition = new Vector3(1.62f, 0.90f, -1.24f);
@@ -82,7 +84,7 @@ namespace TheDilution.VR
 
         private void UpdateOledReadout()
         {
-            if (oledText == null) return;
+            if (oledText == null && oledTmp == null) return;
             bool authed = authManager == null || authManager.IsAuthenticated;
             string op = authed && authManager != null ? authManager.CurrentJobId : "LOCKED";
             int batch = dilutionController != null ? dilutionController.BatchCount : 1;
@@ -120,8 +122,17 @@ namespace TheDilution.VR
             }
 
             string readyTxt = (dilutionController != null && dilutionController.staffReadyForPickup) ? "READY->HATCH" : "STORE 1-4";
-            oledText.text = $"THE DILUTION • {stateLabel}\nOP: {op} | B#{batch}\nPICKUP: {readyTxt}";
-            oledText.color = col;
+            string readout = $"THE DILUTION • {stateLabel}\nOP: {op} | B#{batch}\nPICKUP: {readyTxt}";
+            if (oledTmp != null)
+            {
+                oledTmp.text = readout;
+                oledTmp.color = col;
+            }
+            if (oledText != null)
+            {
+                oledText.text = readout;
+                oledText.color = col;
+            }
         }
     }
 }
