@@ -333,11 +333,25 @@ namespace TheDilution.VR
             if (activeSessionText != null) activeSessionText.text = sessStr;
         }
 
+        private const string WebGlDbPrefsKey = "TheDilution_VR_StaffDB_v1";
+
         private void LoadDatabase()
         {
             _db = new StaffDatabase();
             try
             {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                string json = PlayerPrefs.GetString(WebGlDbPrefsKey, string.Empty);
+                if (!string.IsNullOrEmpty(json))
+                {
+                    var loaded = JsonUtility.FromJson<StaffDatabase>(json);
+                    if (loaded != null && loaded.users != null && loaded.users.Count > 0)
+                    {
+                        _db = loaded;
+                        return;
+                    }
+                }
+#else
                 if (File.Exists(DbFilePath))
                 {
                     string json = File.ReadAllText(DbFilePath);
@@ -348,6 +362,7 @@ namespace TheDilution.VR
                         return;
                     }
                 }
+#endif
             }
             catch (Exception ex)
             {
@@ -371,7 +386,12 @@ namespace TheDilution.VR
             try
             {
                 string json = JsonUtility.ToJson(_db, true);
+#if UNITY_WEBGL && !UNITY_EDITOR
+                PlayerPrefs.SetString(WebGlDbPrefsKey, json);
+                PlayerPrefs.Save();
+#else
                 File.WriteAllText(DbFilePath, json);
+#endif
             }
             catch (Exception ex)
             {

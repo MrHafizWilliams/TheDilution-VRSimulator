@@ -44,18 +44,18 @@ namespace TheDilution.VR
         public Transform bodyRoot;
         public Transform pelvisTransform;
         public Transform torsoTransform;
-        public LimbRig leftArm = new LimbRig { upperLength = 0.285f, lowerLength = 0.265f };
-        public LimbRig rightArm = new LimbRig { upperLength = 0.285f, lowerLength = 0.265f };
+        public LimbRig leftArm = new LimbRig { upperLength = 0.295f, lowerLength = 0.285f };
+        public LimbRig rightArm = new LimbRig { upperLength = 0.295f, lowerLength = 0.285f };
         public HandFingerRig leftFingers = new HandFingerRig();
         public HandFingerRig rightFingers = new HandFingerRig();
         public LimbRig leftLeg = new LimbRig { upperLength = 0.43f, lowerLength = 0.42f };
         public LimbRig rightLeg = new LimbRig { upperLength = 0.43f, lowerLength = 0.42f };
 
         [Header("Anatomical Proportions (meters)")]
-        public float eyeToShoulderY = 0.21f;
-        public float shoulderToPelvisY = 0.48f;
-        public float shoulderHalfWidth = 0.195f;
-        public float hipHalfWidth = 0.115f;
+        public float eyeToShoulderY = 0.24f;
+        public float shoulderToPelvisY = 0.46f;
+        public float shoulderHalfWidth = 0.205f;
+        public float hipHalfWidth = 0.118f;
         public float footSoleHeight = 0.055f;
         public float maxCrouchDrop = 0.44f;
 
@@ -172,15 +172,15 @@ namespace TheDilution.VR
             Vector3 bodyFwd = bodyRot * Vector3.forward;
             Vector3 bodyRight = bodyRot * Vector3.right;
 
-            // 2. Position Torso & Pelvis cleanly beneath eye camera (slight backward offset so torso never clips near plane!)
+            // 2. Position Torso & Pelvis cleanly beneath & behind eye camera (zero near-plane clipping at any pitch!)
             float floorY = transform.position.y;
-            float shoulderY = Mathf.Clamp(headPos.y - eyeToShoulderY, floorY + 0.62f, floorY + 1.65f);
+            float shoulderY = Mathf.Clamp(headPos.y - eyeToShoulderY, floorY + 0.62f, floorY + 1.62f);
             float pelvisY = Mathf.Clamp(shoulderY - shoulderToPelvisY, floorY + 0.34f, floorY + 1.05f);
-            float walkBob = Mathf.Abs(Mathf.Sin(_walkCyclePhase)) * 0.018f * Mathf.Clamp01(_smoothedSpeed);
+            float walkBob = Mathf.Abs(Mathf.Sin(_walkCyclePhase)) * 0.016f * Mathf.Clamp01(_smoothedSpeed);
 
-            Vector3 backOffset = -bodyFwd * 0.085f;
+            Vector3 backOffset = -bodyFwd * 0.145f;
             Vector3 pelvisPos = new Vector3(headPos.x, pelvisY + walkBob, headPos.z) + backOffset;
-            Vector3 torsoPos = new Vector3(headPos.x, (pelvisY + shoulderY) * 0.5f + walkBob, headPos.z) + backOffset;
+            Vector3 torsoPos = new Vector3(headPos.x, (pelvisY + shoulderY) * 0.5f - 0.015f + walkBob, headPos.z) + backOffset;
 
             pelvisTransform.position = pelvisPos;
             pelvisTransform.rotation = bodyRot;
@@ -222,40 +222,60 @@ namespace TheDilution.VR
             }
             else
             {
-                // First-Person View PC / Editor Arms: BOTH arms visibly framed in view & directly controllable!
+                // True AAA First-Person View Arms & Hands:
+                // Both forearms & nitrile-gloved hands frame lower-left & lower-right naturally on Frame 1,
+                // follow gaze yaw smoothly, and clamp downward pitch so looking down reveals torso & legs unobstructed!
                 Transform camT = headCamera;
-                float breathe = Mathf.Sin(now * 2.1f) * 0.008f;
-                float swing = Mathf.Sin(_walkCyclePhase) * 0.065f * Mathf.Clamp01(_smoothedSpeed);
+                Vector3 camEuler = camT.eulerAngles;
+                float rawPitch = camEuler.x > 180f ? camEuler.x - 360f : camEuler.x;
+                float clampedArmPitch = Mathf.Clamp(rawPitch, -24f, 24f);
+                Quaternion armFrameRot = Quaternion.Euler(clampedArmPitch, camEuler.y, 0f);
+                Vector3 camPos = camT.position;
 
-                // Base ergonomic first-person clinical stance (clearly visible in lower-left & lower-right peripheral frame!)
-                Vector3 leftLocal = new Vector3(-0.24f, -0.24f + breathe, 0.42f - swing);
-                Vector3 rightLocal = new Vector3( 0.24f, -0.24f - breathe, 0.42f + swing);
+                float breathe = Mathf.Sin(now * 2.0f) * 0.007f;
+                float walkBobY = Mathf.Abs(Mathf.Sin(_walkCyclePhase)) * 0.014f * Mathf.Clamp01(_smoothedSpeed);
+                float swing = Mathf.Sin(_walkCyclePhase) * 0.060f * Mathf.Clamp01(_smoothedSpeed);
 
-                // Manual Q / E Arm Raise & Wave/Reach Controls!
+                // Ergonomic FPS clinical hands clearly visible inside 68° FOV lower-left & lower-right viewport
+                Vector3 leftLocal  = new Vector3(-0.225f, -0.175f + breathe - walkBobY, 0.425f - swing);
+                Vector3 rightLocal = new Vector3( 0.225f, -0.175f - breathe - walkBobY, 0.425f + swing);
+
+                // When looking far down to inspect legs/feet, subtly part arms outward so chest & legs are 100% clear
+                float lookDownClear = Mathf.InverseLerp(32f, 65f, rawPitch);
+                if (lookDownClear > 0.001f)
+                {
+                    leftLocal.x  -= 0.08f * lookDownClear;
+                    rightLocal.x += 0.08f * lookDownClear;
+                    leftLocal.y  -= 0.05f * lookDownClear;
+                    rightLocal.y -= 0.05f * lookDownClear;
+                }
+
+                // Manual Q / E Arm Raise & Wave/Inspect Controls!
                 if (_leftArmRaiseBlend > 0.005f)
                 {
-                    float wave = Mathf.Sin(now * 6.5f) * 0.045f * _leftArmRaiseBlend;
-                    Vector3 raisedL = new Vector3(-0.18f + wave, -0.02f, 0.56f);
+                    float wave = Mathf.Sin(now * 5.5f) * 0.032f * _leftArmRaiseBlend;
+                    Vector3 raisedL = new Vector3(-0.14f + wave, -0.04f, 0.48f);
                     leftLocal = Vector3.Lerp(leftLocal, raisedL, _leftArmRaiseBlend);
                 }
                 if (_rightArmRaiseBlend > 0.005f)
                 {
-                    float wave = Mathf.Sin(now * 6.5f) * 0.045f * _rightArmRaiseBlend;
-                    Vector3 raisedR = new Vector3(0.18f + wave, -0.02f, 0.56f);
+                    float wave = Mathf.Sin(now * 5.5f) * 0.032f * _rightArmRaiseBlend;
+                    Vector3 raisedR = new Vector3(0.14f + wave, -0.04f, 0.48f);
                     rightLocal = Vector3.Lerp(rightLocal, raisedR, _rightArmRaiseBlend);
                 }
 
-                leftHandPos = camT.TransformPoint(leftLocal);
-                rightHandPos = camT.TransformPoint(rightLocal);
+                leftHandPos  = camPos + armFrameRot * leftLocal;
+                rightHandPos = camPos + armFrameRot * rightLocal;
 
-                leftHandRot = camT.rotation * Quaternion.Euler(
-                    Mathf.Lerp(12f, -18f, _leftArmRaiseBlend),
-                    Mathf.Lerp(16f, 6f, _leftArmRaiseBlend),
-                    Mathf.Lerp(-12f, 8f, _leftArmRaiseBlend));
-                rightHandRot = camT.rotation * Quaternion.Euler(
-                    Mathf.Lerp(12f, -18f, _rightArmRaiseBlend),
-                    Mathf.Lerp(-16f, -6f, _rightArmRaiseBlend),
-                    Mathf.Lerp(12f, -8f, _rightArmRaiseBlend));
+                // Natural inward ergonomic palm angles (left wrist tilted slightly so ISO-5 dosimeter watch faces user!)
+                leftHandRot = armFrameRot * Quaternion.Euler(
+                    Mathf.Lerp(10f, -14f, _leftArmRaiseBlend),
+                    Mathf.Lerp(24f, 12f, _leftArmRaiseBlend),
+                    Mathf.Lerp(-26f, -38f, _leftArmRaiseBlend));
+                rightHandRot = armFrameRot * Quaternion.Euler(
+                    Mathf.Lerp(10f, -14f, _rightArmRaiseBlend),
+                    Mathf.Lerp(-24f, -12f, _rightArmRaiseBlend),
+                    Mathf.Lerp(22f, 14f, _rightArmRaiseBlend));
 
                 // Smooth right-hand point/reach animation toward clicked 3D button/slot!
                 if (now < _desktopReachUntil && rightArm.rootJoint != null)

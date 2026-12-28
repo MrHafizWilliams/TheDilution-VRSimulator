@@ -146,9 +146,10 @@ namespace TheDilution.Editor
             scaleSwitcher.walkthroughScale = 1.50f;
             scaleSwitcher.walkthroughMachinePosition = new Vector3(0f, 0.0f, 0.35f);
 
-            // 5. 3D Job ID Registration & Login Access Terminal
+            // 5. 3D Job ID Registration & Login Access Terminal (positioned cleanly on front-left so the Dilution machine is unobstructed!)
             var authManager = BuildVRJobAuthTerminal(dilutionCtrl);
-            authManager.lockedPosition = new Vector3(0f, 1.42f, -1.82f);
+            authManager.lockedPosition = new Vector3(-1.02f, 1.38f, -1.78f);
+            authManager.lockedEuler = new Vector3(0f, -24f, 0f);
             authManager.dockedPosition = new Vector3(-2.62f, 1.46f, -0.15f);
 
             // 6. 3D Wireless Machine Remote Control (Manual START / PAUSE / HOME / E-STOP)
@@ -160,13 +161,18 @@ namespace TheDilution.Editor
             // 8. Meta Quest OpenXR Player Rig (6-DOF Head + Left/Right Controllers + Lasers + Locomotion)
             BuildMetaQuestRig(scaleSwitcher, machineCtrl, towerLightCtrl, dilutionCtrl, authManager, assistantCtrl, remoteCtrl);
 
-            // 6. Keep DigitalTwinWebBridge ready (disabled live polling during static inspection; flip true for live autonomous sync!)
+            // 9. Real-Time Dashboard Remote Control Bridge (Native WebSocket + UDP Quest Auto-Discovery + WebGL /vr HUD)
             var bridgeObj = new GameObject("DigitalTwinBridge");
             var bridge = bridgeObj.AddComponent<DigitalTwinWebBridge>();
             bridge.robotArm = robotCtrl;
             bridge.towerLight = towerLightCtrl;
             bridge.machine = machineCtrl;
-            bridge.pollLocalDashboardInEditor = false;
+            bridge.localSequencer = dilutionCtrl;
+            bridge.clinicalAssistant = assistantCtrl;
+            bridge.captureKeyboardInWebGL = true;
+            bridge.enableLiveDashboardSync = true;
+            bridge.enableUdpAutoDiscovery = true;
+            bridge.pollLocalDashboardInEditor = true;
 
             EditorSceneManager.SaveScene(scene, VrScenePath);
             EnsureSceneInBuildSettings(VrScenePath);
@@ -1334,7 +1340,8 @@ namespace TheDilution.Editor
             var cam = camObj.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.backgroundColor = new Color(0.62f, 0.78f, 0.92f, 1f);
-            cam.nearClipPlane = 0.02f; // Lets you lean VERY close inside The Dilution chamber without clipping!
+            cam.fieldOfView = 68f;     // Natural spacious FPS FOV framing both arms/hands & the full cleanroom!
+            cam.nearClipPlane = 0.03f; // Clean close-up inspection with zero avatar clipping!
             cam.farClipPlane = 240f;   // Renders surrounding hospital campus buildings, rolling hills & sunlit clouds!
             var camData = camObj.AddComponent<UniversalAdditionalCameraData>();
             camData.renderPostProcessing = true;

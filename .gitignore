@@ -118,6 +118,9 @@ WebXR_VR_Simulator/certs/
 WebXR_VR_Simulator/users.json
 **/__pycache__/
 *.pyc
+
+# Unity WebGL Burst compiler temporary output
+/[Dd]ata/
 *.pem
 *.key
 

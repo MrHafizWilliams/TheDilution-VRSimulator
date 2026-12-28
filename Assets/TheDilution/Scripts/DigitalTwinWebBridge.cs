@@ -4,12 +4,24 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Networking;
+#if !UNITY_WEBGL || UNITY_EDITOR
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+#endif
 
 namespace TheDilution
 {
     /// <summary>
-    /// Bidirectional bridge between Unity 6.6 WebGL Digital Twin and the
-    /// FastAPI/JS web dashboard (including full 4-Station Compounding State Machine sync).
+    /// Real-time bidirectional bridge connecting the FastAPI Web Dashboard to:
+    ///   1. Unity 6.6 WebGL Digital Twin (via JS SendMessage / TheDilutionBridge.jslib)
+    ///   2. Unity 6.6 VR Simulator (PC Editor, Quest Link & Standalone Meta Quest 3 APK)
+    ///      via ultra-low-latency native WebSocket (/ws/teleop), LAN UDP port 8888
+    ///      auto-discovery beacon, and automatic HTTP /api/status fallback.
     /// GameObject name MUST be "DigitalTwinBridge".
     /// </summary>
     public class DigitalTwinWebBridge : MonoBehaviour
@@ -20,14 +32,63 @@ namespace TheDilution
         public TheDilutionMachineController machine;
         public OrbitCameraController orbitCamera;
         public AutonomousDilutionController localSequencer;
+        public VR.MetaQuestVRRigController vrRig;
+        public VR.VRClinicalAssistantController clinicalAssistant;
 
-        [Header("Editor Live Polling (Optional Preview)")]
+        [Header("WebGL Input Mode")]
+        [Tooltip("True for standalone VR Simulator WebGL (/vr) so WASD/arms/legs work; false for embedded Dashboard Digital Twin so HTML controls keyboard teleop.")]
+        public bool captureKeyboardInWebGL = false;
+
+        [Header("Real-Time Dashboard Remote Control Sync (VR & Editor)")]
+        [Tooltip("Connect automatically to the Web Dashboard /ws/teleop WebSocket for real-time keyboard remote control.")]
+        public bool enableLiveDashboardSync = true;
+        [Tooltip("Default Dashboard host (127.0.0.1 on PC; auto-updated on Quest Wi-Fi via UDP beacon).")]
+        public string dashboardHost = "127.0.0.1";
+        public int dashboardPort = 8000;
+        [Tooltip("Listen for server.py UDP port 8888 discovery beacons so Standalone Meta Quest 3 auto-discovers the laptop IP.")]
+        public bool enableUdpAutoDiscovery = true;
+        public int udpBeaconPort = 8888;
+        public float liveRemoteJointSmoothSpeed = 20f;
+        public float liveRemoteGripperSmoothSpeed = 16f;
+
+        [Header("Legacy / HTTP Fallback Polling")]
         public bool pollLocalDashboardInEditor = true;
         public string localStatusUrl = "http://localhost:8000/api/status";
-        public float editorPollIntervalSec = 0.20f;
+        public float editorPollIntervalSec = 0.25f;
+
+        public bool IsDashboardWebSocketConnected
+        {
+            get
+            {
+#if !UNITY_WEBGL || UNITY_EDITOR
+                return _wsConnected;
+#else
+                return true;
+#endif
+            }
+        }
+
+        public bool IsRemoteControlActive => Time.time < _rcLiveUntilTime;
 
         private float _lastTcpEmitTime;
         private Vector3 _lastTcpSent = new Vector3(9999f, 9999f, 9999f);
+        private float _defaultJointSmoothSpeed = 12f;
+        private float _defaultGripperSmoothSpeed = 10f;
+        private float _rcLiveUntilTime = -10f;
+        private bool _hasSyncedFromDashboard;
+        private readonly float[] _lastDashboardAngles = { 0f, 0f, 0f, 0f, 0f, -129f };
+        private float _lastDashboardGripper = 100f;
+
+#if !UNITY_WEBGL || UNITY_EDITOR
+        private readonly ConcurrentQueue<string> _incomingWsMessages = new ConcurrentQueue<string>();
+        private CancellationTokenSource _netCts;
+        private volatile bool _wsConnected;
+        private volatile string _activeHost;
+        private volatile int _activePort;
+        private volatile bool _hostChangedPendingReconnect;
+        private ClientWebSocket _activeWs;
+        private UdpClient _udpListener;
+#endif
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
@@ -115,6 +176,9 @@ namespace TheDilution
         [Serializable]
         private class DashboardStateDto
         {
+            public string type;
+            public bool rc_live;
+            public bool snap;
             public bool connected;
             public bool simulation_mode;
             public float[] angles;
@@ -136,9 +200,26 @@ namespace TheDilution
 
         private void Awake()
         {
+            // Auto-resolve scene controllers so pre-saved VR scenes work immediately without re-wiring
+            if (robotArm == null) robotArm = FindAnyObjectByType<MyCobot280PiController>();
+            if (machine == null) machine = FindAnyObjectByType<TheDilutionMachineController>();
+            if (towerLight == null) towerLight = FindAnyObjectByType<TowerLightController>();
+            if (localSequencer == null) localSequencer = FindAnyObjectByType<AutonomousDilutionController>();
+            if (vrRig == null) vrRig = FindAnyObjectByType<VR.MetaQuestVRRigController>();
+            if (clinicalAssistant == null) clinicalAssistant = FindAnyObjectByType<VR.VRClinicalAssistantController>();
+
 #if UNITY_WEBGL && !UNITY_EDITOR
-            WebGLInput.captureAllKeyboardInput = false;
+            // Standalone VR Simulator WebGL (/vr) captures WASD/Q/E/Z/X/C; embedded Dashboard DTwin leaves keyboard to HTML
+            bool isVrWebScene = captureKeyboardInWebGL || vrRig != null;
+            WebGLInput.captureAllKeyboardInput = isVrWebScene;
+            Application.targetFrameRate = -1;
 #endif
+
+            if (robotArm != null)
+            {
+                _defaultJointSmoothSpeed = Mathf.Max(6f, robotArm.jointSmoothSpeed);
+                _defaultGripperSmoothSpeed = Mathf.Max(6f, robotArm.gripperSmoothSpeed);
+            }
         }
 
         private void Start()
@@ -158,7 +239,11 @@ namespace TheDilution
                 Debug.LogWarning("[DigitalTwinWebBridge] JS ready notification skipped: " + ex.Message);
             }
 #else
-            if (pollLocalDashboardInEditor)
+            if (enableLiveDashboardSync)
+            {
+                StartRealtimeDashboardNetworking();
+            }
+            if (enableLiveDashboardSync || pollLocalDashboardInEditor)
             {
                 StartCoroutine(PollLocalDashboardRoutine());
             }
@@ -167,6 +252,29 @@ namespace TheDilution
 
         private void Update()
         {
+#if !UNITY_WEBGL || UNITY_EDITOR
+            // Drain incoming real-time WebSocket telemetry messages on Unity main thread
+            int processed = 0;
+            string latestTelemetryJson = null;
+            while (processed < 32 && _incomingWsMessages.TryDequeue(out string msg))
+            {
+                processed++;
+                latestTelemetryJson = msg;
+            }
+            if (!string.IsNullOrEmpty(latestTelemetryJson))
+            {
+                ApplyDashboardState(latestTelemetryJson);
+            }
+#endif
+
+            // Smoothly restore default joint smoothness once live keyboard remote control rests
+            if (robotArm != null)
+            {
+                bool liveRc = Time.time < _rcLiveUntilTime;
+                robotArm.jointSmoothSpeed = liveRc ? liveRemoteJointSmoothSpeed : _defaultJointSmoothSpeed;
+                robotArm.gripperSmoothSpeed = liveRc ? liveRemoteGripperSmoothSpeed : _defaultGripperSmoothSpeed;
+            }
+
             if (robotArm != null && Time.time - _lastTcpEmitTime >= 0.10f)
             {
                 Vector3 tcp = robotArm.GetTcpPositionMm();
@@ -190,7 +298,196 @@ namespace TheDilution
             {
                 orbitCamera.OnInteractiveObjectClicked -= Handle3DClick;
             }
+#if !UNITY_WEBGL || UNITY_EDITOR
+            StopRealtimeDashboardNetworking();
+#endif
         }
+
+        private void OnApplicationQuit()
+        {
+#if !UNITY_WEBGL || UNITY_EDITOR
+            StopRealtimeDashboardNetworking();
+#endif
+        }
+
+#if !UNITY_WEBGL || UNITY_EDITOR
+        private void StartRealtimeDashboardNetworking()
+        {
+            StopRealtimeDashboardNetworking();
+
+            _activeHost = string.IsNullOrWhiteSpace(dashboardHost) ? "127.0.0.1" : dashboardHost.Trim();
+            _activePort = dashboardPort > 0 ? dashboardPort : 8000;
+            _netCts = new CancellationTokenSource();
+            CancellationToken token = _netCts.Token;
+
+            if (enableUdpAutoDiscovery)
+            {
+                Task.Run(() => UdpBeaconDiscoveryLoop(token), token);
+            }
+            Task.Run(() => WebSocketReceiveLoop(token), token);
+        }
+
+        private void StopRealtimeDashboardNetworking()
+        {
+            _wsConnected = false;
+            try { _netCts?.Cancel(); } catch { }
+            try { _activeWs?.Abort(); } catch { }
+            try { _activeWs?.Dispose(); } catch { }
+            _activeWs = null;
+            try { _udpListener?.Close(); } catch { }
+            try { _udpListener?.Dispose(); } catch { }
+            _udpListener = null;
+            try { _netCts?.Dispose(); } catch { }
+            _netCts = null;
+        }
+
+        private async Task UdpBeaconDiscoveryLoop(CancellationToken token)
+        {
+            try
+            {
+                var udp = new UdpClient();
+                udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, udpBeaconPort));
+                _udpListener = udp;
+
+                while (!token.IsCancellationRequested)
+                {
+                    var recvTask = udp.ReceiveAsync();
+                    var done = await Task.WhenAny(recvTask, Task.Delay(Timeout.Infinite, token));
+                    if (token.IsCancellationRequested || done != recvTask) break;
+
+                    UdpReceiveResult res = recvTask.Result;
+                    string text = Encoding.UTF8.GetString(res.Buffer).Trim();
+                    const string prefix = "THEDILUTION_BEACON:";
+                    if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string urlStr = text.Substring(prefix.Length).Trim();
+                    if (Uri.TryCreate(urlStr, UriKind.Absolute, out Uri beaconUri) && !string.IsNullOrEmpty(beaconUri.Host))
+                    {
+                        string discoveredHost = beaconUri.Host;
+                        int discoveredPort = beaconUri.Port > 0 ? beaconUri.Port : 8000;
+
+                        // On Standalone Quest/Android (or if localhost isn't connected), switch straight to laptop LAN IP
+                        bool isLocalDefault = _activeHost == "127.0.0.1" || _activeHost == "localhost";
+                        bool shouldSwitch = !_wsConnected && (!string.Equals(_activeHost, discoveredHost, StringComparison.OrdinalIgnoreCase) || _activePort != discoveredPort);
+#if UNITY_ANDROID && !UNITY_EDITOR
+                        if (isLocalDefault) shouldSwitch = true;
+#else
+                        if (isLocalDefault && _wsConnected) shouldSwitch = false;
+#endif
+                        if (shouldSwitch)
+                        {
+                            _activeHost = discoveredHost;
+                            _activePort = discoveredPort;
+                            _hostChangedPendingReconnect = true;
+                            try { _activeWs?.Abort(); } catch { }
+                            Debug.Log($"[DigitalTwinWebBridge] Auto-discovered Dashboard via UDP beacon -> ws://{_activeHost}:{_activePort}/ws/teleop");
+                        }
+                    }
+                }
+            }
+            catch (ObjectDisposedException) { }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    Debug.Log($"[DigitalTwinWebBridge] UDP auto-discovery listener inactive: {ex.Message}");
+                }
+            }
+        }
+
+        private async Task WebSocketReceiveLoop(CancellationToken token)
+        {
+            byte[] buffer = new byte[16384];
+            var sb = new StringBuilder(4096);
+
+            while (!token.IsCancellationRequested)
+            {
+                ClientWebSocket ws = null;
+                try
+                {
+                    _hostChangedPendingReconnect = false;
+                    string host = string.IsNullOrWhiteSpace(_activeHost) ? "127.0.0.1" : _activeHost;
+                    int port = _activePort > 0 ? _activePort : 8000;
+                    var uri = new Uri($"ws://{host}:{port}/ws/teleop");
+
+                    ws = new ClientWebSocket();
+                    ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
+                    _activeWs = ws;
+
+                    using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                    {
+                        connectCts.CancelAfter(TimeSpan.FromSeconds(3));
+                        await ws.ConnectAsync(uri, connectCts.Token);
+                    }
+
+                    _wsConnected = true;
+                    Debug.Log($"[DigitalTwinWebBridge] Real-time WebSocket connected -> {uri}");
+
+                    // Identify as Unity VR Simulator so Web Dashboard shows live VR sync badge
+                    byte[] helloBytes = Encoding.UTF8.GetBytes("{\"type\":\"hello\",\"client\":\"unity_vr\"}");
+                    await ws.SendAsync(new ArraySegment<byte>(helloBytes), WebSocketMessageType.Text, true, token);
+
+                    while (ws.State == WebSocketState.Open && !token.IsCancellationRequested && !_hostChangedPendingReconnect)
+                    {
+                        sb.Clear();
+                        WebSocketReceiveResult result;
+                        do
+                        {
+                            result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), token);
+                            if (result.MessageType == WebSocketMessageType.Close)
+                            {
+                                break;
+                            }
+                            if (result.Count > 0)
+                            {
+                                sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                            }
+                        } while (!result.EndOfMessage && !token.IsCancellationRequested);
+
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            break;
+                        }
+
+                        if (sb.Length > 0)
+                        {
+                            // Keep queue shallow so VR always tracks the latest keyboard frame with zero lag
+                            while (_incomingWsMessages.Count >= 8)
+                            {
+                                _incomingWsMessages.TryDequeue(out _);
+                            }
+                            _incomingWsMessages.Enqueue(sb.ToString());
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Silent reconnect while waiting for Dashboard server.py to start
+                }
+                finally
+                {
+                    _wsConnected = false;
+                    if (ws != null)
+                    {
+                        try { ws.Dispose(); } catch { }
+                    }
+                    if (_activeWs == ws) _activeWs = null;
+                }
+
+                if (!token.IsCancellationRequested)
+                {
+                    try { await Task.Delay(1500, token); }
+                    catch (OperationCanceledException) { break; }
+                }
+            }
+        }
+#endif
 
         private static Color ParseHex(string hex, Color fallback)
         {
@@ -200,6 +497,32 @@ namespace TheDilution
                 return parsed;
             }
             return fallback;
+        }
+
+        private bool DetectPoseChanged(float[] angles, float gripperVal)
+        {
+            bool changed = Mathf.Abs(gripperVal - _lastDashboardGripper) > 0.5f;
+            if (angles != null && angles.Length >= 6)
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    if (Mathf.Abs(angles[i] - _lastDashboardAngles[i]) > 0.05f)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return changed;
+        }
+
+        private void RecordDashboardPose(float[] angles, float gripperVal)
+        {
+            if (angles != null && angles.Length >= 6)
+            {
+                for (int i = 0; i < 6; i++) _lastDashboardAngles[i] = angles[i];
+            }
+            _lastDashboardGripper = gripperVal;
         }
 
         public void ApplyDashboardState(string json)
@@ -213,24 +536,72 @@ namespace TheDilution
                 if (dto == null)
                     return;
 
+                // Ignore non-telemetry WebSocket control messages (e.g. pong/error)
+                if (!string.IsNullOrEmpty(dto.type) &&
+                    !string.Equals(dto.type, "telemetry", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                bool hasAngles = dto.angles != null && dto.angles.Length >= 6;
+                bool compRunning = dto.compounding != null && dto.compounding.running;
+                bool deliveryRunning = dto.delivery != null && dto.delivery.running;
+                bool poseChanged = _hasSyncedFromDashboard && hasAngles && DetectPoseChanged(dto.angles, dto.gripper_value);
+                bool activeRemoteInput = dto.rc_live || poseChanged || compRunning || deliveryRunning || dto.estop_active;
+
+                // In VR Simulator scenes (Editor, Quest APK, OR WebGL /vr), allow local VR Wireless Remote
+                // autonomous runs to continue undisturbed during passive idle heartbeats — the instant
+                // Dashboard keyboard/UI moves, seize control immediately!
+                bool isVrScene = vrRig != null || captureKeyboardInWebGL;
+                bool localVrBatchRunning = isVrScene &&
+                                           localSequencer != null &&
+                                           !localSequencer.externalDashboardOverride &&
+                                           localSequencer.IsRunning;
+
+                if (localVrBatchRunning && !activeRemoteInput)
+                {
+                    if (hasAngles) RecordDashboardPose(dto.angles, dto.gripper_value);
+                    _hasSyncedFromDashboard = true;
+                    return;
+                }
+
                 if (localSequencer != null)
                 {
-                    localSequencer.externalDashboardOverride = true;
+                    if (activeRemoteInput || !_hasSyncedFromDashboard || !isVrScene)
+                    {
+                        if (localSequencer.IsRunning && activeRemoteInput)
+                        {
+                            localSequencer.RemotePause();
+                        }
+                        localSequencer.externalDashboardOverride = true;
+                    }
+                }
+
+                if (dto.rc_live || (poseChanged && !compRunning && !deliveryRunning))
+                {
+                    _rcLiveUntilTime = Time.time + 2.5f;
                 }
 
                 if (robotArm != null)
                 {
-                    if (dto.angles != null && dto.angles.Length >= 6)
+                    if (hasAngles)
                     {
                         robotArm.SetTargetAngles(dto.angles);
                     }
                     robotArm.SetGripperValue(dto.gripper_value);
                 }
 
+                if (hasAngles)
+                {
+                    RecordDashboardPose(dto.angles, dto.gripper_value);
+                }
+                _hasSyncedFromDashboard = true;
+
                 bool roofOpen = string.Equals(dto.roof_interlock, "OPEN", StringComparison.OrdinalIgnoreCase);
                 string deliveryStatus = dto.delivery != null ? dto.delivery.status : "IDLE";
-                bool isRunning = (dto.delivery != null && dto.delivery.running) || (dto.compounding != null && dto.compounding.running);
+                bool isRunning = deliveryRunning || compRunning;
                 bool estop = dto.estop_active || string.Equals(deliveryStatus, "ERROR", StringComparison.OrdinalIgnoreCase);
+                bool showingLiveRemoteBanner = (dto.rc_live || Time.time < _rcLiveUntilTime) && !compRunning && !estop && hasAngles;
 
                 if (machine != null)
                 {
@@ -263,7 +634,24 @@ namespace TheDilution
                         else if (c.scale_verified) lcdTag = "VERIFIED OK";
                         else if (c.nest_clamped) lcdTag = "CLAMPED";
                         machine.UpdateScaleLcd(c.scale_weight_g, c.scale_target_g > 0 ? c.scale_target_g : 15f, lcdTag);
-                        machine.UpdateHepaBanner(c.step_title, c.step_detail);
+
+                        if (showingLiveRemoteBanner)
+                        {
+                            string gripLabel = dto.gripper_value >= 75f ? "OPEN" : "GRIP";
+                            machine.UpdateHepaBanner(
+                                "DASHBOARD REMOTE CONTROL • LIVE",
+                                string.Format(
+                                    CultureInfo.InvariantCulture,
+                                    "J1:{0:F0}° J2:{1:F0}° J3:{2:F0}° J4:{3:F0}° J5:{4:F0}° J6:{5:F0}° | {6}",
+                                    dto.angles[0], dto.angles[1], dto.angles[2],
+                                    dto.angles[3], dto.angles[4], dto.angles[5], gripLabel
+                                )
+                            );
+                        }
+                        else
+                        {
+                            machine.UpdateHepaBanner(c.step_title, c.step_detail);
+                        }
 
                         if (c.prepared_slots != null)
                         {
@@ -303,9 +691,9 @@ namespace TheDilution
                     towerLight.UpdateAutomaticState(
                         estop,
                         roofOpen,
-                        isRunning,
+                        isRunning || showingLiveRemoteBanner,
                         deliveryStatus,
-                        dto.connected || dto.simulation_mode
+                        dto.connected || dto.simulation_mode || showingLiveRemoteBanner
                     );
                 }
             }
@@ -320,6 +708,12 @@ namespace TheDilution
             if (robotArm == null || string.IsNullOrWhiteSpace(payload))
                 return;
 
+            if (localSequencer != null)
+            {
+                localSequencer.externalDashboardOverride = true;
+            }
+            _rcLiveUntilTime = Time.time + 2.0f;
+
             string trimmed = payload.Trim();
             if (trimmed.StartsWith("{"))
             {
@@ -327,7 +721,10 @@ namespace TheDilution
                 {
                     var dto = JsonUtility.FromJson<AnglesPayloadDto>(trimmed);
                     if (dto != null && dto.angles != null && dto.angles.Length >= 6)
+                    {
                         robotArm.SetTargetAngles(dto.angles);
+                        RecordDashboardPose(dto.angles, _lastDashboardGripper);
+                    }
                     return;
                 }
                 catch { }
@@ -343,15 +740,22 @@ namespace TheDilution
                     float.TryParse(parts[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed[i]);
                 }
                 robotArm.SetTargetAngles(parsed);
+                RecordDashboardPose(parsed, _lastDashboardGripper);
             }
         }
 
         public void SetGripper(string valueStr)
         {
             if (robotArm == null) return;
+            if (localSequencer != null)
+            {
+                localSequencer.externalDashboardOverride = true;
+            }
             if (float.TryParse(valueStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
             {
+                _rcLiveUntilTime = Time.time + 2.0f;
                 robotArm.SetGripperValue(val);
+                _lastDashboardGripper = val;
             }
         }
 
@@ -380,6 +784,35 @@ namespace TheDilution
         public void SetTheme(string themeName)
         {
             if (orbitCamera != null) orbitCamera.ApplyTheme(themeName);
+        }
+
+        public void SetCaptureKeyboard(string enabledStr)
+        {
+            bool capture = string.Equals(enabledStr, "true", StringComparison.OrdinalIgnoreCase) || enabledStr == "1";
+            captureKeyboardInWebGL = capture;
+#if UNITY_WEBGL && !UNITY_EDITOR
+            WebGLInput.captureAllKeyboardInput = capture;
+#endif
+        }
+
+        public void TriggerVrScaleToggle(string _)
+        {
+            vrRig?.ToggleScale();
+        }
+
+        public void TriggerVrResetView(string _)
+        {
+            vrRig?.ResetPosition();
+        }
+
+        public void TriggerVrGuidedTour(string _)
+        {
+            clinicalAssistant?.HandleAssistantAction("ai_tour");
+        }
+
+        public void TriggerVrToggleVoice(string _)
+        {
+            clinicalAssistant?.HandleAssistantAction("ai_voice_toggle");
         }
 
         private void Handle3DClick(string actionId)
@@ -447,10 +880,23 @@ namespace TheDilution
 
         private IEnumerator PollLocalDashboardRoutine()
         {
-            var wait = new WaitForSeconds(editorPollIntervalSec);
+            var wait = new WaitForSeconds(Mathf.Max(0.15f, editorPollIntervalSec));
             while (true)
             {
-                using (UnityWebRequest req = UnityWebRequest.Get(localStatusUrl))
+#if !UNITY_WEBGL || UNITY_EDITOR
+                // Skip HTTP polling whenever native real-time WebSocket is connected
+                if (_wsConnected)
+                {
+                    yield return wait;
+                    continue;
+                }
+                string statusUrl = !string.IsNullOrWhiteSpace(_activeHost)
+                    ? $"http://{_activeHost}:{(_activePort > 0 ? _activePort : 8000)}/api/status"
+                    : localStatusUrl;
+#else
+                string statusUrl = localStatusUrl;
+#endif
+                using (UnityWebRequest req = UnityWebRequest.Get(statusUrl))
                 {
                     req.timeout = 1;
                     yield return req.SendWebRequest();

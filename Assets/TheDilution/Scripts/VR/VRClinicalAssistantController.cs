@@ -1,5 +1,10 @@
 using System;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
 using System.Diagnostics;
+#endif
+#if UNITY_WEBGL && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+#endif
 using TMPro;
 using UnityEngine;
 
@@ -652,12 +657,23 @@ namespace TheDilution.VR
             voiceAudioSource.PlayOneShot(clip, volume);
         }
 
+#if UNITY_WEBGL && !UNITY_EDITOR
+        [DllImport("__Internal")]
+        private static extern void TheDilution_SpeakText(string text);
+#endif
+
         private void SpeakOptional(string text)
         {
             if (!voiceAudioEnabled || !enableDesktopSpeechSynthesis || string.IsNullOrWhiteSpace(text))
                 return;
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+#if UNITY_WEBGL && !UNITY_EDITOR
+            try
+            {
+                TheDilution_SpeakText(text);
+            }
+            catch { }
+#elif UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             try
             {
                 string sanitized = System.Text.RegularExpressions.Regex.Replace(text, @"[^A-Za-z0-9 .,!?-]", " ");

@@ -10,5 +10,18 @@ mergeInto(LibraryManager.library, {
     if (typeof window !== 'undefined' && typeof window.onUnityDigitalTwinEvent === 'function') {
       window.onUnityDigitalTwinEvent(eventType, payload);
     }
+  },
+  TheDilution_SpeakText: function (textPtr) {
+    try {
+      var text = UTF8ToString(textPtr);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && text) {
+        window.speechSynthesis.cancel();
+        var utter = new SpeechSynthesisUtterance(text);
+        utter.rate = 1.02;
+        utter.pitch = 1.0;
+        utter.volume = 0.9;
+        window.speechSynthesis.speak(utter);
+      }
+    } catch (e) {}
   }
 });

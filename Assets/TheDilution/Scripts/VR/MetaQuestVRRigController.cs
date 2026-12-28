@@ -299,6 +299,14 @@ namespace TheDilution.VR
                     transform.Rotate(0f, -65f * Time.deltaTime, 0f, Space.World);
                 if (kb.rightArrowKey.isPressed)
                     transform.Rotate(0f, 65f * Time.deltaTime, 0f, Space.World);
+                if (kb.upArrowKey.isPressed || kb.downArrowKey.isPressed)
+                {
+                    float pitchDelta = (kb.downArrowKey.isPressed ? 1f : -1f) * 58f * Time.deltaTime;
+                    Vector3 e = vrCamera.transform.localEulerAngles;
+                    float pitch = e.x > 180f ? e.x - 360f : e.x;
+                    pitch = Mathf.Clamp(pitch + pitchDelta, -82f, 82f);
+                    vrCamera.transform.localEulerAngles = new Vector3(pitch, e.y, 0f);
+                }
 
                 // Mouse right-drag look-around (look down to -85° to see full torso & controllable legs!) & left-click reach!
                 var mouse = Mouse.current;
@@ -507,7 +515,7 @@ namespace TheDilution.VR
             }
             if (vrCamera != null && !_xrDisplayActive)
             {
-                vrCamera.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
+                vrCamera.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
             }
         }
 

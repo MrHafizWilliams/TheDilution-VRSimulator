@@ -50,27 +50,27 @@ namespace TheDilution.Editor
             matWatchGlow.SetColor("_EmissionColor", new Color(0.06f, 0.72f, 0.76f) * 1.4f);
             EditorUtility.SetDirty(matWatchGlow);
 
-            // 1. Torso & Pelvis (NO head mesh so First-Person Camera never clips inside head!)
+            // 1. Torso & Pelvis (kept cleanly below eye camera — zero collar/neck mesh near lens!)
             var pelvis = new GameObject("Pelvis").transform;
             pelvis.SetParent(bodyRoot, false);
-            pelvis.localPosition = new Vector3(0f, 0.86f, -0.08f);
+            pelvis.localPosition = new Vector3(0f, 0.85f, -0.14f);
             ctrl.pelvisTransform = pelvis;
-            CreateBodyBox("Pelvis_Core", pelvis, Vector3.zero, new Vector3(0.30f, 0.14f, 0.18f), matScrubsTeal);
-            CreateBodyBox("Belt_Trim",   pelvis, new Vector3(0f, 0.055f, 0f), new Vector3(0.312f, 0.032f, 0.192f), matWatchBezel);
+            CreateBodyBox("Pelvis_Core", pelvis, Vector3.zero, new Vector3(0.31f, 0.14f, 0.18f), matScrubsTeal);
+            CreateBodyBox("Belt_Trim",   pelvis, new Vector3(0f, 0.058f, 0f), new Vector3(0.320f, 0.030f, 0.192f), matWatchBezel);
 
             var torso = new GameObject("Torso").transform;
             torso.SetParent(bodyRoot, false);
-            torso.localPosition = new Vector3(0f, 1.12f, -0.08f);
+            torso.localPosition = new Vector3(0f, 1.09f, -0.14f);
             ctrl.torsoTransform = torso;
-            // White Cleanroom Lab Coat Jacket + Teal Scrub Undershirt + Lanyard Badge
-            CreateBodyBox("LabCoat_ChestL",   torso, new Vector3(-0.088f, 0.02f, 0.004f), new Vector3(0.165f, 0.44f, 0.195f), matLabCoat);
-            CreateBodyBox("LabCoat_ChestR",   torso, new Vector3( 0.088f, 0.02f, 0.004f), new Vector3(0.165f, 0.44f, 0.195f), matLabCoat);
-            CreateBodyBox("LabCoat_Back",     torso, new Vector3( 0.000f, 0.02f, -0.045f), new Vector3(0.340f, 0.45f, 0.110f), matLabCoat);
-            CreateBodyBox("Scrub_CenterV",    torso, new Vector3( 0.000f, 0.05f,  0.015f), new Vector3(0.105f, 0.36f, 0.178f), matScrubsTeal);
-            CreateBodyBox("LabCoat_PocketL",  torso, new Vector3(-0.095f, 0.10f,  0.103f), new Vector3(0.068f, 0.072f, 0.008f), matLabCoat);
-            CreateBodyBox("StaffID_Badge",    torso, new Vector3(-0.095f, 0.135f, 0.108f), new Vector3(0.054f, 0.036f, 0.006f), matWatchGlow);
-            CreateBodyBox("LabCoat_SkirtL",   torso, new Vector3(-0.115f, -0.26f, -0.015f), new Vector3(0.135f, 0.22f, 0.180f), matLabCoat);
-            CreateBodyBox("LabCoat_SkirtR",   torso, new Vector3( 0.115f, -0.26f, -0.015f), new Vector3(0.135f, 0.22f, 0.180f), matLabCoat);
+            // White Cleanroom Lab Coat Jacket + Teal Scrub Undershirt + Lanyard Badge (top ends cleanly below shoulders)
+            CreateBodyBox("LabCoat_ChestL",   torso, new Vector3(-0.090f, 0.00f, 0.004f), new Vector3(0.168f, 0.39f, 0.190f), matLabCoat);
+            CreateBodyBox("LabCoat_ChestR",   torso, new Vector3( 0.090f, 0.00f, 0.004f), new Vector3(0.168f, 0.39f, 0.190f), matLabCoat);
+            CreateBodyBox("LabCoat_Back",     torso, new Vector3( 0.000f, 0.00f, -0.045f), new Vector3(0.345f, 0.40f, 0.105f), matLabCoat);
+            CreateBodyBox("Scrub_CenterV",    torso, new Vector3( 0.000f, 0.02f,  0.014f), new Vector3(0.102f, 0.32f, 0.175f), matScrubsTeal);
+            CreateBodyBox("LabCoat_PocketL",  torso, new Vector3(-0.096f, 0.08f,  0.101f), new Vector3(0.068f, 0.072f, 0.008f), matLabCoat);
+            CreateBodyBox("StaffID_Badge",    torso, new Vector3(-0.096f, 0.115f, 0.106f), new Vector3(0.054f, 0.036f, 0.006f), matWatchGlow);
+            CreateBodyBox("LabCoat_SkirtL",   torso, new Vector3(-0.115f, -0.25f, -0.012f), new Vector3(0.135f, 0.22f, 0.180f), matLabCoat);
+            CreateBodyBox("LabCoat_SkirtR",   torso, new Vector3( 0.115f, -0.25f, -0.012f), new Vector3(0.135f, 0.22f, 0.180f), matLabCoat);
 
             // 2. Both Left & Right Articulated Arms + Sculpted Surgical-Gloved Hands
             BuildArticulatedArm(bodyRoot, isLeft: true,  ctrl.leftArm,  ctrl.leftFingers,  matLabCoat, matScrubsTeal, matGlove, matWatchBezel, matWatchGlow);
@@ -122,32 +122,38 @@ namespace TheDilution.Editor
             CreateOrientedCylinder($"{side}ForearmSleeve", elbow, new Vector3(0f, 0f, lLen * 0.44f), new Vector3(0.074f, lLen * 0.44f, 0.074f), matLabCoat);
             CreateOrientedCylinder($"{side}TealCuff",      elbow, new Vector3(0f, 0f, lLen * 0.90f), new Vector3(0.068f, lLen * 0.11f, 0.068f), matCuff);
 
-            // Left Wrist: Cleanroom ISO-5 Wrist Dosimeter / Telemetry Watch!
+            // Left Wrist: Cleanroom ISO-5 Wrist Dosimeter / Telemetry Watch (mounted on wrist +Y so glowing face ALWAYS faces user!)
             if (isLeft)
             {
-                CreateBodyBox("WristDosimeter_Band",   elbow, new Vector3(0f, 0f, lLen * 0.94f), new Vector3(0.074f, 0.074f, 0.028f), matWatchBezel);
-                CreateBodyBox("WristDosimeter_Bezel",  elbow, new Vector3(0f, 0.038f, lLen * 0.94f), new Vector3(0.044f, 0.010f, 0.036f), matWatchBezel);
-                CreateBodyBox("WristDosimeter_Screen", elbow, new Vector3(0f, 0.044f, lLen * 0.94f), new Vector3(0.034f, 0.003f, 0.026f), matWatchGlow);
+                CreateBodyBox("WristDosimeter_Band",   wrist, new Vector3(0f, 0.000f, -0.016f), new Vector3(0.070f, 0.056f, 0.028f), matWatchBezel);
+                CreateBodyBox("WristDosimeter_Bezel",  wrist, new Vector3(0f, 0.030f, -0.016f), new Vector3(0.044f, 0.010f, 0.036f), matWatchBezel);
+                CreateBodyBox("WristDosimeter_Screen", wrist, new Vector3(0f, 0.036f, -0.016f), new Vector3(0.034f, 0.003f, 0.026f), matWatchGlow);
             }
 
             // Sculpted Medical Nitrile-Gloved Hand (local +Z = fingers forward, +Y = back of hand!)
             fingers.handRoot = wrist;
             float s = isLeft ? 1f : -1f; // Thumb sits on medial side (+X on Left hand, -X on Right hand)
-            CreateOrientedCylinder($"{side}GloveWrist", wrist, new Vector3(0f, 0f, 0.010f), new Vector3(0.060f, 0.022f, 0.052f), matGlove);
-            CreateBodyBox($"{side}Palm", wrist, new Vector3(0f, 0f, 0.056f), new Vector3(0.078f, 0.026f, 0.082f), matGlove);
+            CreateOrientedCylinder($"{side}GloveWrist", wrist, new Vector3(0f, 0f, 0.012f), new Vector3(0.060f, 0.024f, 0.046f), matGlove);
+            // Rounded anatomical metacarpal palm + knuckle bridge (eliminates boxy silhouette in close-up FPS!)
+            var palmMain = CreateBodySphere($"{side}PalmCore", wrist, new Vector3(0f, 0f, 0.054f), 1f, matGlove);
+            palmMain.transform.localScale = new Vector3(0.084f, 0.030f, 0.094f);
+            var palmKnuckle = CreateBodySphere($"{side}KnuckleRidge", wrist, new Vector3(0f, 0.003f, 0.088f), 1f, matGlove);
+            palmKnuckle.transform.localScale = new Vector3(0.082f, 0.025f, 0.028f);
+            var thumbPad = CreateBodySphere($"{side}ThenarPad", wrist, new Vector3(s * 0.028f, -0.006f, 0.040f), 1f, matGlove);
+            thumbPad.transform.localScale = new Vector3(0.040f, 0.026f, 0.052f);
 
             // Thumb
-            fingers.thumbPivot = CreateFingerPivot(wrist, $"{side}Thumb", new Vector3(s * 0.042f, -0.004f, 0.038f), 0.056f, 0.019f, matGlove);
+            fingers.thumbPivot = CreateFingerPivot(wrist, $"{side}Thumb", new Vector3(s * 0.042f, -0.004f, 0.042f), 0.058f, 0.019f, matGlove);
             // Index Finger (laser-pointing finger!)
-            fingers.indexPivot = CreateFingerPivot(wrist, $"{side}Index", new Vector3(s * 0.027f, 0.002f, 0.095f), 0.072f, 0.016f, matGlove);
+            fingers.indexPivot = CreateFingerPivot(wrist, $"{side}Index", new Vector3(s * 0.028f, 0.002f, 0.094f), 0.074f, 0.0165f, matGlove);
             // Middle Finger
-            fingers.middlePivot = CreateFingerPivot(wrist, $"{side}Middle", new Vector3(s * 0.004f, 0.003f, 0.098f), 0.078f, 0.016f, matGlove);
+            fingers.middlePivot = CreateFingerPivot(wrist, $"{side}Middle", new Vector3(s * 0.005f, 0.003f, 0.097f), 0.080f, 0.0165f, matGlove);
             // Ring + Pinky Grouped Pivot
             var rpPivot = new GameObject($"{side}RingPinky_Pivot").transform;
             rpPivot.SetParent(wrist, false);
-            rpPivot.localPosition = new Vector3(-s * 0.022f, 0.001f, 0.094f);
-            BuildFingerMesh(rpPivot, $"{side}Ring",  new Vector3( s * 0.008f, 0f, 0f), 0.072f, 0.0155f, matGlove);
-            BuildFingerMesh(rpPivot, $"{side}Pinky", new Vector3(-s * 0.012f, -0.002f, -0.006f), 0.058f, 0.014f, matGlove);
+            rpPivot.localPosition = new Vector3(-s * 0.022f, 0.001f, 0.093f);
+            BuildFingerMesh(rpPivot, $"{side}Ring",  new Vector3( s * 0.008f, 0f, 0f), 0.074f, 0.0155f, matGlove);
+            BuildFingerMesh(rpPivot, $"{side}Pinky", new Vector3(-s * 0.012f, -0.002f, -0.006f), 0.060f, 0.014f, matGlove);
             fingers.ringPinkyPivot = rpPivot;
         }
 
